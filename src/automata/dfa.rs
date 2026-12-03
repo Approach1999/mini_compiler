@@ -1,6 +1,5 @@
+pub use super::StateId;
 use std::collections::{HashMap, HashSet};
-
-pub type StateId = usize;
 
 #[derive(Debug)]
 pub struct Dfa {
