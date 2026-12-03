@@ -1,10 +1,6 @@
 use super::StateId;
 use super::dfa::{Dfa, DfaError};
-use crate::automata::dfa::DfaError::TransitionCountOverflow;
-use std::{
-    collections::{HashMap, HashSet},
-    iter::Successors,
-};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug)]
 pub struct Nfa {
