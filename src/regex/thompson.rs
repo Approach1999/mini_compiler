@@ -112,6 +112,30 @@ impl NfaBuilder {
 
                 fragment
             }
+            Regex::Plus(inner) => {
+                let fragment = self.new_fragment();
+                let child = self.build(inner);
+
+                self.add_transition(fragment.start, None, child.start);
+                self.add_transition(child.end, None, fragment.end);
+                self.add_transition(child.end, None, child.start);
+
+                fragment
+            }
+            Regex::CharClass(ranges) => {
+                let fragment = self.new_fragment();
+
+                // 遍历每一个字符区间
+                // 遍历区间内的每一个字符
+                // 添加从 fragment.start 到 fragment.end 的转移
+                for &(begin, end) in ranges {
+                    for symbol in begin..=end {
+                        self.add_transition(fragment.start, Some(symbol), fragment.end);
+                    }
+                }
+
+                fragment
+            }
         }
     }
 

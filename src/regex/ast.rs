@@ -6,4 +6,6 @@ pub enum Regex {
     Union(Vec<Regex>),
     Concat(Vec<Regex>),
     Star(Box<Regex>),
+    Plus(Box<Regex>),
+    CharClass(Vec<(char, char)>),
 }

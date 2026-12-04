@@ -15,6 +15,9 @@ pub enum ParseErrorKind {
     UnexpectedChar(char),
     ExpectedClosingParen,
     IncompleteEscape,
+    InvalidCharRange(char, char),
+    EmptyCharClass,
+    ExpectedClosingBracket,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +55,100 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// 解析转义字符，当前字符必须是'\\'(反斜杠)
+    fn parse_escape(&mut self) -> Result<char, ParseError> {
+        // 消费反斜杠
+        self.advance();
+
+        match self.advance() {
+            Some('n') => Ok('\n'),
+            Some('t') => Ok('\t'),
+            Some('r') => Ok('\r'),
+            Some('0') => Ok('\0'),
+            Some(c) => Ok(c),
+            None => Err(self.error(ParseErrorKind::IncompleteEscape)),
+        }
+    }
+
+    fn parse_class_char(&mut self) -> Result<char, ParseError> {
+        match self.peek() {
+            Some('\\') => {
+                // 解析转义字符
+                self.parse_escape()
+            }
+
+            Some(c @ (']' | '-')) => {
+                // 非法的 class_char
+                Err(self.error(ParseErrorKind::UnexpectedChar(c)))
+            }
+
+            Some(c) => {
+                // 消费并返回普通字符
+                self.advance();
+                Ok(c)
+            }
+
+            None => {
+                // 输入意外结束
+                Err(self.error(ParseErrorKind::UnexpectedEnd))
+            }
+        }
+    }
+
+    fn parse_class_item(&mut self) -> Result<(char, char), ParseError> {
+        let begin = self.parse_class_char()?;
+
+        if self.peek() == Some('-') {
+            // 消费 '-'
+            self.advance();
+            // 解析区间终点
+            let end = self.parse_class_char()?;
+            // 检查区间是否合法
+            if begin > end {
+                return Err(self.error(ParseErrorKind::InvalidCharRange(begin, end)));
+            }
+
+            Ok((begin, end))
+        } else {
+            Ok((begin, begin))
+        }
+    }
+
+    fn parse_char_class(&mut self) -> Result<Regex, ParseError> {
+        // 消费 '['
+        self.advance();
+
+        let mut ranges = Vec::new();
+
+        loop {
+            match self.peek() {
+                Some(']') => {
+                    // 检查 ranges 是否为空
+                    if ranges.is_empty() {
+                        return Err(self.error(ParseErrorKind::EmptyCharClass));
+                    }
+                    // 消费 ']'
+                    self.advance();
+                    // 结束循环
+                    break;
+                }
+
+                None => {
+                    // 缺少右方括号
+                    return Err(self.error(ParseErrorKind::ExpectedClosingBracket));
+                }
+
+                _ => {
+                    // 解析并收集一个区间
+                    let range = self.parse_class_item()?;
+                    ranges.push(range);
+                }
+            }
+        }
+
+        Ok(Regex::CharClass(ranges))
+    }
+
     fn parse_atom(&mut self) -> Result<Regex, ParseError> {
         match self.peek() {
             Some('(') => {
@@ -70,20 +167,13 @@ impl<'a> Parser<'a> {
 
                 Ok(inner)
             }
+            Some('[') => self.parse_char_class(),
 
-            Some('\\') => {
-                // 消费转义符
-                self.advance();
+            Some('\\') => Ok(Regex::Literal(self.parse_escape()?)),
 
-                // 将下一个字符解释为字面字符
-                if let Some(next) = self.advance() {
-                    Ok(Regex::Literal(next))
-                } else {
-                    Err(self.error(ParseErrorKind::IncompleteEscape))
-                }
+            Some(c @ ('|' | ')' | '*' | '+' | '?' | ']')) => {
+                Err(self.error(ParseErrorKind::UnexpectedChar(c)))
             }
-
-            Some(c @ ('|' | ')' | '*')) => Err(self.error(ParseErrorKind::UnexpectedChar(c))),
 
             Some(c) => {
                 self.advance();
@@ -97,12 +187,26 @@ impl<'a> Parser<'a> {
     fn parse_repeat(&mut self) -> Result<Regex, ParseError> {
         let mut regex = self.parse_atom()?;
 
-        while self.peek() == Some('*') {
-            // 消费 '*'
-            self.advance();
+        loop {
+            match self.peek() {
+                Some('*') => {
+                    self.advance();
+                    regex = Regex::Star(Box::new(regex));
+                }
 
-            // 将当前 regex 包装成 Star 节点
-            regex = Regex::Star(Box::new(regex));
+                Some('+') => {
+                    self.advance();
+                    regex = Regex::Plus(Box::new(regex));
+                }
+
+                Some('?') => {
+                    self.advance();
+                    // R? => ε | R
+                    regex = Regex::Union(vec![Regex::Epsilon, regex])
+                }
+
+                _ => break,
+            }
         }
 
         Ok(regex)
@@ -442,7 +546,7 @@ mod tests {
         // Our grammar treats any escaped character
         // as a literal, without special escape semantics.
         assert_parse(r"\a", Literal('a'));
-        assert_parse(r"\n", Literal('n'));
+        assert_parse(r"\n", Literal('\n'));
     }
 
     // ==========================================
@@ -582,5 +686,159 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_parse_plus() {
+        assert_parse("a+", Plus(Box::new(Literal('a'))));
+
+        assert_parse(
+            "(ab)+",
+            Plus(Box::new(Concat(vec![Literal('a'), Literal('b')]))),
+        );
+
+        assert_parse("a++", Plus(Box::new(Plus(Box::new(Literal('a'))))));
+    }
+
+    #[test]
+    fn test_parse_optional() {
+        assert_parse("a?", Union(vec![Epsilon, Literal('a')]));
+
+        assert_parse("a+?", Union(vec![Epsilon, Plus(Box::new(Literal('a')))]));
+    }
+
+    #[test]
+    fn test_parse_char_class() {
+        assert_parse("[abc]", CharClass(vec![('a', 'a'), ('b', 'b'), ('c', 'c')]));
+
+        assert_parse(
+            "[a-zA-Z0-9_]",
+            CharClass(vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')]),
+        );
+
+        assert_parse("[a-a]", CharClass(vec![('a', 'a')]));
+    }
+
+    #[test]
+    fn test_class_metacharacters() {
+        assert_parse(
+            "[*+?|()]",
+            CharClass(vec![
+                ('*', '*'),
+                ('+', '+'),
+                ('?', '?'),
+                ('|', '|'),
+                ('(', '('),
+                (')', ')'),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_class_escape() {
+        assert_parse(
+            r"[a\-z]",
+            CharClass(vec![('a', 'a'), ('-', '-'), ('z', 'z')]),
+        );
+
+        assert_parse(
+            r"[\-\]\\]",
+            CharClass(vec![('-', '-'), (']', ']'), ('\\', '\\')]),
+        );
+
+        assert_parse(r"[\t-\r]", CharClass(vec![('\t', '\r')]));
+    }
+
+    #[test]
+    fn test_special_escape_sequences() {
+        for (input, expected) in [
+            (r"\n", '\n'),
+            (r"\t", '\t'),
+            (r"\r", '\r'),
+            (r"\0", '\0'),
+            (r"\+", '+'),
+            (r"\?", '?'),
+            (r"\[", '['),
+            (r"\]", ']'),
+        ] {
+            assert_parse(input, Literal(expected));
+        }
+    }
+
+    #[test]
+    fn test_extended_syntax_errors() {
+        assert_error("+a", ParseErrorKind::UnexpectedChar('+'), 0);
+
+        assert_error("?a", ParseErrorKind::UnexpectedChar('?'), 0);
+
+        assert_error("]", ParseErrorKind::UnexpectedChar(']'), 0);
+
+        assert_error("[]", ParseErrorKind::EmptyCharClass, 1);
+
+        assert_error("[abc", ParseErrorKind::ExpectedClosingBracket, 4);
+
+        assert_error("[z-a]", ParseErrorKind::InvalidCharRange('z', 'a'), 4);
+
+        assert_error("[a-]", ParseErrorKind::UnexpectedChar(']'), 3);
+
+        assert_error("[-a]", ParseErrorKind::UnexpectedChar('-'), 1);
+
+        assert_error("[a-", ParseErrorKind::UnexpectedEnd, 3);
+    }
+
+    #[test]
+    fn test_pipeline_plus_optional() {
+        assert_language("a+", &["a", "aa", "aaa"], &["", "b", "ab"]);
+
+        assert_language("(ab)+", &["ab", "abab", "ababab"], &["", "a", "aba", "abb"]);
+
+        assert_language("ab?c", &["ac", "abc"], &["", "ab", "abbc"]);
+
+        // Positive closure of a nullable expression
+        assert_language("(a?)+", &["", "a", "aa", "aaa"], &["b", "ab"]);
+
+        assert_language("()+", &[""], &["a"]);
+    }
+
+    #[test]
+    fn test_pipeline_char_class() {
+        // Verify inclusive range endpoints.
+        assert_language("[a-c]", &["a", "b", "c"], &["", "d", "ab"]);
+
+        // Verify singleton ranges.
+        assert_language("[_]", &["_"], &["", "__", "a"]);
+
+        // Verify overlapping and duplicate ranges.
+        assert_language("[a-cb-da]", &["a", "b", "c", "d"], &["", "e", "ab"]);
+
+        // Verify Unicode ranges.
+        assert_language("[甲-申]", &["甲", "申"], &["", "a", "甲申"]);
+    }
+
+    #[test]
+    fn test_pipeline_lexer_patterns() {
+        // Identifier
+        assert_language(
+            "[a-zA-Z_][a-zA-Z0-9_]*",
+            &["a", "count", "_", "_x", "x123", "StateId"],
+            &["", "123", "1abc", "a-b", "a b"],
+        );
+
+        // Integer
+        assert_language("[0-9]+", &["0", "123", "99999"], &["", "-1", "1.5", "12a"]);
+
+        // Decimal number
+        assert_language(
+            r"[0-9]+\.[0-9]+",
+            &["0.0", "1.23", "999.99"],
+            &["", "123", ".5", "1.", "1.2.3"],
+        );
+
+        // Whitespace
+        assert_language(
+            r"[ \t\n\r]+",
+            &[" ", "\t", "\n", "\r\n", " \t\n"],
+            &["", "a", " a", "a "],
+        );
     }
 }
