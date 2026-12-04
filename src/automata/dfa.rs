@@ -19,6 +19,16 @@ pub struct Dfa {
     accepting: HashSet<StateId>,
 }
 
+struct ReachabilityResult {
+    dfa: Dfa,
+    old_to_new: Vec<Option<StateId>>,
+}
+
+pub struct MinimizationResult {
+    pub dfa: Dfa,
+    pub old_to_new: Vec<Option<StateId>>,
+}
+
 #[derive(Debug)]
 pub enum DfaError {
     InvalidStartState,
@@ -26,6 +36,7 @@ pub enum DfaError {
     InvalidTransition,
     MissingTransition,
     TransitionCountOverflow,
+    InvalidPartitionLength { expected: usize, actual: usize },
 }
 
 impl Dfa {
@@ -95,7 +106,30 @@ impl Dfa {
             current_state: self.start,
         }
     }
+    fn normalize_partition(&self, partition: &[usize]) -> (Vec<usize>, usize) {
+        let mut groups: HashMap<(usize, bool), usize> = HashMap::new();
 
+        let mut state_to_group = Vec::with_capacity(self.state_count);
+
+        for state in 0..self.state_count {
+            // 1. 构造该状态的特征 (原始组编号, 是否接受)
+            let signature = (partition[state], self.is_accepting(state));
+
+            // 2. 查找或分配新的组编号
+            let new_group = if let Some(&id) = groups.get(&signature) {
+                id
+            } else {
+                let id = groups.len();
+                groups.insert(signature, id);
+                id
+            };
+
+            // 3. 将新的组编号加入 state_to_group
+            state_to_group.push(new_group);
+        }
+
+        (state_to_group, groups.len())
+    }
     /// 划分DFA，以供最小化
     fn refine_partition(&self, state_to_group: &[usize]) -> (Vec<usize>, usize) {
         let mut new_state_to_group = vec![0; self.state_count];
@@ -145,7 +179,7 @@ impl Dfa {
     }
 
     /// 去除不可达状态
-    pub fn remove_unreachable(&self) -> Result<Dfa, DfaError> {
+    fn remove_unreachable(&self) -> Result<ReachabilityResult, DfaError> {
         let reachable = self.reachable_states();
 
         let mut old_to_new: Vec<Option<StateId>> = vec![None; self.state_count];
@@ -180,13 +214,15 @@ impl Dfa {
         }
 
         // 4. 构造 DFA
-        Dfa::new(
+        let dfa = Dfa::new(
             reachable.len(),
             self.alphabet.clone(),
             transitions,
             old_to_new[self.start].unwrap(),
             accepting,
-        )
+        )?;
+
+        Ok(ReachabilityResult { dfa, old_to_new })
     }
 
     /// 合并划分后的DFA
@@ -216,26 +252,36 @@ impl Dfa {
         )
     }
 
-    /// 最小化DFA
-    pub fn minimize(&self) -> Result<Dfa, DfaError> {
-        // 1. 删除不可达状态
-        let dfa = self.remove_unreachable()?;
-
-        // 2. 初始化状态划分
-        let mut state_to_group = vec![0; dfa.state_count];
-
-        for &state in &dfa.accepting {
-            state_to_group[state] = 1;
+    /// 最小化DFA(带初始划分)
+    pub fn minimize_with_partition(
+        &self,
+        initial_partition: &[usize],
+    ) -> Result<MinimizationResult, DfaError> {
+        // 1. 检查初始划分长度
+        if initial_partition.len() != self.state_count {
+            return Err(DfaError::InvalidPartitionLength {
+                expected: self.state_count,
+                actual: initial_partition.len(),
+            });
         }
 
-        let mut group_count = if dfa.accepting.is_empty() || dfa.accepting.len() == dfa.state_count
-        {
-            1
-        } else {
-            2
-        };
+        // 2. 删除不可达状态
+        let ReachabilityResult { dfa, old_to_new } = self.remove_unreachable()?;
 
-        // 3. 反复细化，直到划分稳定
+        // 3. 将原始划分迁移到新的 DFA
+        let mut reachable_partition = vec![0; dfa.state_count];
+
+        // 利用 old_to_new 迁移 initial_partition
+        for state in 0..self.state_count {
+            if let Some(new_state) = old_to_new[state] {
+                reachable_partition[new_state] = initial_partition[state];
+            }
+        }
+
+        // 4. 规范化初始划分
+        let (mut state_to_group, mut group_count) = dfa.normalize_partition(&reachable_partition);
+
+        // 5. Moore 划分细化
         loop {
             let (new_partition, new_group_count) = dfa.refine_partition(&state_to_group);
 
@@ -248,8 +294,61 @@ impl Dfa {
             group_count = new_group_count;
         }
 
-        // 4. 根据最终划分重建 DFA
-        dfa.rebuild_from_partition(&state_to_group, group_count)
+        // 6. 根据最终划分重建 DFA
+        let minimal = dfa.rebuild_from_partition(&state_to_group, group_count)?;
+
+        // 7. 复合两张映射表
+        let final_mapping: Vec<Option<StateId>> = old_to_new
+            .into_iter()
+            .map(|state| state.map(|id| state_to_group[id]))
+            .collect();
+
+        Ok(MinimizationResult {
+            dfa: minimal,
+            old_to_new: final_mapping,
+        })
+    }
+
+    /// 最小化DFA (带旧到新的映射)
+    pub fn minimize_with_mapping(&self) -> Result<MinimizationResult, DfaError> {
+        self.minimize_with_partition(&vec![0; self.state_count])
+    }
+
+    /// 最小化DFA
+    pub fn minimize(&self) -> Result<Dfa, DfaError> {
+        Ok(self.minimize_with_mapping()?.dfa)
+    }
+
+    pub fn live_states(&self) -> HashSet<StateId> {
+        // 1. 构造反向邻接表
+        let mut predecessors: Vec<Vec<StateId>> = vec![Vec::new(); self.state_count];
+
+        for (&(origin, _), &target) in &self.transitions {
+            predecessors[target].push(origin);
+        }
+
+        // 2. 初始化访问集合与 DFS 栈
+        let mut live = self.accepting.clone();
+        let mut stack: Vec<StateId> = self.accepting.iter().copied().collect();
+
+        // 3. 从所有接受状态出发进行反向 DFS
+        while let Some(state) = stack.pop() {
+            for &predecessor in &predecessors[state] {
+                if live.insert(predecessor) {
+                    stack.push(predecessor);
+                }
+            }
+        }
+
+        live
+    }
+
+    pub fn dead_states(&self) -> HashSet<StateId> {
+        let live = self.live_states();
+
+        (0..self.state_count)
+            .filter(|state| !live.contains(state))
+            .collect()
     }
 }
 
@@ -709,7 +808,7 @@ mod tests {
     fn test_remove_unreachable_states() {
         let dfa = binary_dfa(&[[2, 2], [1, 1], [4, 4], [3, 3], [4, 4]], 0, &[1, 4]);
 
-        let reduced = dfa.remove_unreachable().unwrap();
+        let reduced = dfa.remove_unreachable().unwrap().dfa;
 
         assert_eq!(reduced.state_count, 3);
         assert_eq!(reduced.accepting.len(), 1);
@@ -722,7 +821,7 @@ mod tests {
     fn test_remove_unreachable_nonzero_start() {
         let dfa = binary_dfa(&[[0, 0], [1, 1], [2, 2], [1, 1], [3, 1]], 4, &[0, 3]);
 
-        let reduced = dfa.remove_unreachable().unwrap();
+        let reduced = dfa.remove_unreachable().unwrap().dfa;
 
         assert_eq!(reduced.state_count, 3);
         assert_eq!(reduced.accepting.len(), 1);
@@ -892,5 +991,453 @@ mod tests {
         let twice = assert_minimized(&once, 4);
 
         assert!(equivalent_from(&once, once.start, &twice, twice.start,));
+    }
+
+    // ==========================================
+    // Live and dead state analysis
+    // ==========================================
+
+    #[test]
+    fn test_live_states_linear_chain() {
+        // 0 -> 1 -> 2 -> 3
+        //           F    dead
+        let dfa = Dfa::new(
+            4,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 2), ((2, 'a'), 3), ((3, 'a'), 3)]),
+            0,
+            HashSet::from([2]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([0, 1, 2]));
+
+        assert_eq!(dfa.dead_states(), HashSet::from([3]));
+    }
+
+    #[test]
+    fn test_live_states_multiple_predecessors() {
+        // Both 0 and 1 reach 2 through 'a'.
+        let dfa = Dfa::new(
+            3,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 2), ((1, 'a'), 2), ((2, 'a'), 2)]),
+            0,
+            HashSet::from([2]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([0, 1, 2]));
+
+        assert!(dfa.dead_states().is_empty());
+    }
+
+    #[test]
+    fn test_dead_states_cycle() {
+        // 0 --a--> 1 (accepting)
+        // 0 --b--> 2
+        // States 2 and 3 form a dead cycle.
+        let dfa = Dfa::new(
+            4,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, 'a'), 1),
+                ((0, 'b'), 2),
+                ((1, 'a'), 1),
+                ((1, 'b'), 2),
+                ((2, 'a'), 3),
+                ((2, 'b'), 2),
+                ((3, 'a'), 2),
+                ((3, 'b'), 3),
+            ]),
+            0,
+            HashSet::from([1]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([0, 1]));
+
+        assert_eq!(dfa.dead_states(), HashSet::from([2, 3]));
+    }
+
+    #[test]
+    fn test_live_states_cycle() {
+        let dfa = Dfa::new(
+            3,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 2), ((2, 'a'), 0)]),
+            0,
+            HashSet::from([2]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([0, 1, 2]));
+
+        assert!(dfa.dead_states().is_empty());
+    }
+
+    #[test]
+    fn test_live_states_multiple_accepting_states() {
+        let dfa = Dfa::new(
+            5,
+            HashSet::from(['a']),
+            HashMap::from([
+                ((0, 'a'), 1),
+                ((1, 'a'), 1),
+                ((2, 'a'), 3),
+                ((3, 'a'), 3),
+                ((4, 'a'), 4),
+            ]),
+            0,
+            HashSet::from([1, 3]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([0, 1, 2, 3]));
+
+        assert_eq!(dfa.dead_states(), HashSet::from([4]));
+    }
+
+    #[test]
+    fn test_live_states_no_accepting_states() {
+        let dfa = Dfa::new(
+            2,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 0)]),
+            0,
+            HashSet::new(),
+        )
+        .unwrap();
+
+        assert!(dfa.live_states().is_empty());
+
+        assert_eq!(dfa.dead_states(), HashSet::from([0, 1]));
+    }
+
+    #[test]
+    fn test_live_states_all_accepting() {
+        let dfa = Dfa::new(
+            2,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 0)]),
+            0,
+            HashSet::from([0, 1]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([0, 1]));
+
+        assert!(dfa.dead_states().is_empty());
+    }
+
+    #[test]
+    fn test_live_states_empty_alphabet() {
+        let dfa = Dfa::new(3, HashSet::new(), HashMap::new(), 0, HashSet::from([1])).unwrap();
+
+        assert_eq!(dfa.live_states(), HashSet::from([1]));
+
+        assert_eq!(dfa.dead_states(), HashSet::from([0, 2]));
+    }
+
+    #[test]
+    fn test_minimize_collapses_dead_states_into_sink() {
+        let dfa = Dfa::new(
+            4,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, 'a'), 1),
+                ((0, 'b'), 2),
+                ((1, 'a'), 1),
+                ((1, 'b'), 3),
+                ((2, 'a'), 3),
+                ((2, 'b'), 2),
+                ((3, 'a'), 2),
+                ((3, 'b'), 3),
+            ]),
+            0,
+            HashSet::from([1]),
+        )
+        .unwrap();
+
+        assert_eq!(dfa.dead_states().len(), 2);
+
+        let minimal = dfa.minimize().unwrap();
+        let dead = minimal.dead_states();
+
+        assert_eq!(dead.len(), 1);
+
+        let sink = *dead.iter().next().unwrap();
+
+        for &symbol in &minimal.alphabet {
+            assert_eq!(minimal.transition(sink, symbol), Some(sink));
+        }
+    }
+
+    #[test]
+    fn test_minimal_dfa_without_dead_states() {
+        // Language: a*
+        let dfa = Dfa::new(
+            1,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 0)]),
+            0,
+            HashSet::from([0]),
+        )
+        .unwrap();
+
+        let minimal = dfa.minimize().unwrap();
+
+        assert!(minimal.dead_states().is_empty());
+    }
+
+    #[test]
+    fn test_minimization_mapping() {
+        let dfa = Dfa::new(
+            5,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, 'a'), 0),
+                ((0, 'b'), 0),
+                ((1, 'a'), 1),
+                ((1, 'b'), 4),
+                ((2, 'a'), 1),
+                ((2, 'b'), 3),
+                ((3, 'a'), 1),
+                ((3, 'b'), 4),
+                ((4, 'a'), 4),
+                ((4, 'b'), 4),
+            ]),
+            2,
+            HashSet::from([0, 1, 3]),
+        )
+        .unwrap();
+
+        let result = dfa.minimize_with_mapping().unwrap();
+        let mapping = &result.old_to_new;
+
+        assert_eq!(mapping.len(), 5);
+
+        // State 0 is unreachable.
+        assert_eq!(mapping[0], None);
+
+        // States 1 and 3 are equivalent.
+        assert!(mapping[1].is_some());
+        assert_eq!(mapping[1], mapping[3]);
+
+        // Start state, accepting state and dead state
+        // must belong to different equivalence classes.
+        assert_ne!(mapping[2], mapping[1]);
+        assert_ne!(mapping[2], mapping[4]);
+        assert_ne!(mapping[1], mapping[4]);
+
+        assert_eq!(result.dfa.state_count, 3);
+
+        // Preserve the start state.
+        assert_eq!(mapping[dfa.start], Some(result.dfa.start));
+
+        // Preserve acceptance and transitions.
+        for old in 0..dfa.state_count {
+            let Some(new) = mapping[old] else {
+                continue;
+            };
+
+            assert_eq!(dfa.is_accepting(old), result.dfa.is_accepting(new));
+
+            for &symbol in &dfa.alphabet {
+                let old_target = dfa.transition(old, symbol).unwrap();
+
+                let new_target = result.dfa.transition(new, symbol);
+
+                assert_eq!(
+                    mapping[old_target], new_target,
+                    "Incorrect mapping: state={old}, symbol={symbol}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_minimization_mapping_all_accepting() {
+        let dfa = Dfa::new(
+            3,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 2), ((2, 'a'), 0)]),
+            0,
+            HashSet::from([0, 1, 2]),
+        )
+        .unwrap();
+
+        let result = dfa.minimize_with_mapping().unwrap();
+
+        assert_eq!(result.dfa.state_count, 1);
+
+        assert_eq!(result.old_to_new, vec![Some(0), Some(0), Some(0)]);
+
+        assert!(result.dfa.is_accepting(0));
+    }
+
+    #[test]
+    fn test_minimization_mapping_no_accepting() {
+        let dfa = Dfa::new(
+            3,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 1), ((2, 'a'), 2)]),
+            0,
+            HashSet::new(),
+        )
+        .unwrap();
+
+        let result = dfa.minimize_with_mapping().unwrap();
+
+        assert_eq!(result.dfa.state_count, 1);
+
+        assert_eq!(result.old_to_new, vec![Some(0), Some(0), None]);
+
+        assert!(!result.dfa.is_accepting(0));
+    }
+
+    #[test]
+    fn test_partition_preserves_distinct_accepting_states() {
+        let dfa = Dfa::new(
+            3,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, 'a'), 1),
+                ((0, 'b'), 2),
+                ((1, 'a'), 1),
+                ((1, 'b'), 1),
+                ((2, 'a'), 2),
+                ((2, 'b'), 2),
+            ]),
+            0,
+            HashSet::from([1, 2]),
+        )
+        .unwrap();
+
+        // Ordinary minimization merges states 1 and 2.
+        let ordinary = dfa.minimize_with_mapping().unwrap();
+
+        assert_eq!(ordinary.dfa.state_count, 2);
+        assert_eq!(ordinary.old_to_new[1], ordinary.old_to_new[2]);
+
+        // Custom partition must preserve their distinction.
+        let result = dfa.minimize_with_partition(&[0, 1, 2]).unwrap();
+
+        assert_eq!(result.dfa.state_count, 3);
+        assert_ne!(result.old_to_new[1], result.old_to_new[2]);
+    }
+
+    #[test]
+    fn test_partition_normalizes_group_ids() {
+        let dfa = Dfa::new(
+            3,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 2), ((2, 'a'), 1)]),
+            0,
+            HashSet::from([1, 2]),
+        )
+        .unwrap();
+
+        let result = dfa.minimize_with_partition(&[100, 500, 500]).unwrap();
+
+        assert_eq!(result.dfa.state_count, 2);
+        assert_eq!(result.old_to_new[1], result.old_to_new[2]);
+        assert_ne!(result.old_to_new[0], result.old_to_new[1]);
+    }
+
+    #[test]
+    fn test_partition_separates_accepting_and_non_accepting() {
+        let dfa = Dfa::new(
+            2,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 1), ((1, 'a'), 1)]),
+            0,
+            HashSet::from([1]),
+        )
+        .unwrap();
+
+        // The caller places all states in the same group.
+        let result = dfa.minimize_with_partition(&[42, 42]).unwrap();
+
+        // Acceptance must still be preserved.
+        assert_eq!(result.dfa.state_count, 2);
+        assert_ne!(result.old_to_new[0], result.old_to_new[1]);
+
+        assert!(!result.dfa.recognize(""));
+        assert!(result.dfa.recognize("a"));
+    }
+
+    #[test]
+    fn test_partition_remaps_unreachable_states() {
+        let dfa = Dfa::new(
+            4,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 2), ((1, 'a'), 1), ((2, 'a'), 3), ((3, 'a'), 2)]),
+            0,
+            HashSet::from([1, 2, 3]),
+        )
+        .unwrap();
+
+        let result = dfa.minimize_with_partition(&[0, 99, 5, 5]).unwrap();
+
+        assert_eq!(result.old_to_new.len(), 4);
+        assert_eq!(result.old_to_new[1], None);
+        assert_eq!(result.old_to_new[2], result.old_to_new[3]);
+        assert_eq!(result.dfa.state_count, 2);
+    }
+
+    #[test]
+    fn test_partition_invalid_length() {
+        let dfa = Dfa::new(
+            1,
+            HashSet::from(['a']),
+            HashMap::from([((0, 'a'), 0)]),
+            0,
+            HashSet::from([0]),
+        )
+        .unwrap();
+
+        for partition in [&[][..], &[0, 1][..]] {
+            assert!(matches!(
+                dfa.minimize_with_partition(partition),
+                Err(DfaError::InvalidPartitionLength {
+                    expected: 1,
+                    actual,
+                }) if actual == partition.len()
+            ));
+        }
+    }
+
+    #[test]
+    fn test_partition_distinction_propagates() {
+        let dfa = Dfa::new(
+            5,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, 'a'), 1),
+                ((0, 'b'), 2),
+                ((1, 'a'), 3),
+                ((1, 'b'), 3),
+                ((2, 'a'), 4),
+                ((2, 'b'), 4),
+                ((3, 'a'), 3),
+                ((3, 'b'), 3),
+                ((4, 'a'), 4),
+                ((4, 'b'), 4),
+            ]),
+            0,
+            HashSet::from([3, 4]),
+        )
+        .unwrap();
+
+        let result = dfa.minimize_with_partition(&[0, 0, 0, 1, 2]).unwrap();
+
+        // Accepting states have different labels.
+        assert_ne!(result.old_to_new[3], result.old_to_new[4]);
+
+        // Their predecessors must also be distinguished.
+        assert_ne!(result.old_to_new[1], result.old_to_new[2]);
+
+        assert_eq!(result.dfa.state_count, 5);
     }
 }

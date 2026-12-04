@@ -16,6 +16,11 @@ pub struct Nfa {
     accepting: HashSet<StateId>,
 }
 
+pub struct DeterminizationResult {
+    pub dfa: Dfa,
+    pub subsets: Vec<HashSet<StateId>>,
+}
+
 #[derive(Debug)]
 pub enum NfaError {
     InvalidStartState,
@@ -131,7 +136,7 @@ impl Nfa {
         runner.is_accepting()
     }
 
-    pub fn to_dfa(&self) -> Result<Dfa, DfaError> {
+    pub fn determinize(&self) -> Result<DeterminizationResult, DfaError> {
         // NFA状态集合到DFA状态集合的映射
         let mut state_ids: HashMap<Vec<StateId>, StateId> = HashMap::new();
 
@@ -185,13 +190,15 @@ impl Nfa {
         }
 
         // 调用 Dfa::new() 构造并返回 DFA
-        Dfa::new(
+        let dfa = Dfa::new(
             subsets.len(),
             self.alphabet.clone(),
             transitions,
             0,
             accepting,
-        )
+        )?;
+
+        Ok(DeterminizationResult { dfa, subsets })
     }
 
     /// 规范化 NFA状态集合
@@ -201,6 +208,10 @@ impl Nfa {
         key.sort_unstable();
 
         key
+    }
+
+    pub fn to_dfa(&self) -> Result<Dfa, DfaError> {
+        Ok(self.determinize()?.dfa)
     }
 }
 
@@ -765,6 +776,140 @@ mod tests {
                     nfa.recognize(&input),
                     dfa.recognize(&input),
                     "NFA/DFA mismatch for input: {input:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_determinization_initial_subset() {
+        let nfa = Nfa::new(
+            3,
+            HashSet::from(['a']),
+            HashMap::from([
+                ((0, None), HashSet::from([1])),
+                ((1, Some('a')), HashSet::from([2])),
+            ]),
+            0,
+            HashSet::from([2]),
+        )
+        .unwrap();
+
+        let result = nfa.determinize().unwrap();
+
+        assert_eq!(result.subsets[0], HashSet::from([0, 1]));
+
+        let target = result.dfa.transition(0, 'a').unwrap();
+
+        assert_eq!(result.subsets[target], HashSet::from([2]));
+    }
+
+    #[test]
+    fn test_determinization_accepting_mapping() {
+        let nfa = Nfa::new(
+            4,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, Some('a')), HashSet::from([1, 2])),
+                ((0, Some('b')), HashSet::from([2, 3])),
+            ]),
+            0,
+            HashSet::from([1, 3]),
+        )
+        .unwrap();
+
+        let result = nfa.determinize().unwrap();
+
+        for (state, subset) in result.subsets.iter().enumerate() {
+            assert_eq!(
+                result.dfa.is_accepting(state),
+                !subset.is_disjoint(&nfa.accepting)
+            );
+        }
+
+        let a = result.dfa.transition(0, 'a').unwrap();
+        let b = result.dfa.transition(0, 'b').unwrap();
+
+        assert_eq!(result.subsets[a], HashSet::from([1, 2]));
+        assert_eq!(result.subsets[b], HashSet::from([2, 3]));
+    }
+
+    #[test]
+    fn test_determinization_empty_subset() {
+        let nfa = Nfa::new(
+            2,
+            HashSet::from(['a', 'b']),
+            HashMap::from([((0, Some('a')), HashSet::from([1]))]),
+            0,
+            HashSet::from([1]),
+        )
+        .unwrap();
+
+        let result = nfa.determinize().unwrap();
+
+        let dead = result.dfa.transition(0, 'b').unwrap();
+
+        assert!(result.subsets[dead].is_empty());
+        assert!(!result.dfa.is_accepting(dead));
+
+        for &symbol in &nfa.alphabet {
+            assert_eq!(result.dfa.transition(dead, symbol), Some(dead));
+        }
+    }
+
+    #[test]
+    fn test_determinization_subset_uniqueness() {
+        let nfa = Nfa::new(
+            3,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, Some('a')), HashSet::from([1, 2])),
+                ((0, Some('b')), HashSet::from([1, 2])),
+            ]),
+            0,
+            HashSet::from([2]),
+        )
+        .unwrap();
+
+        let result = nfa.determinize().unwrap();
+
+        assert_eq!(result.dfa.transition(0, 'a'), result.dfa.transition(0, 'b'));
+
+        for i in 0..result.subsets.len() {
+            for j in i + 1..result.subsets.len() {
+                assert_ne!(result.subsets[i], result.subsets[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_determinization_transition_mapping() {
+        let nfa = Nfa::new(
+            4,
+            HashSet::from(['a', 'b']),
+            HashMap::from([
+                ((0, None), HashSet::from([1])),
+                ((1, Some('a')), HashSet::from([1, 2])),
+                ((2, None), HashSet::from([3])),
+                ((3, Some('b')), HashSet::from([1])),
+            ]),
+            0,
+            HashSet::from([3]),
+        )
+        .unwrap();
+
+        let result = nfa.determinize().unwrap();
+
+        for (state, subset) in result.subsets.iter().enumerate() {
+            for &symbol in &nfa.alphabet {
+                let moved = nfa.move_states(subset, symbol);
+                let expected = nfa.epsilon_closure(&moved);
+
+                let target = result.dfa.transition(state, symbol).unwrap();
+
+                assert_eq!(
+                    result.subsets[target], expected,
+                    "Incorrect subset transition: state={state}, symbol={symbol}"
                 );
             }
         }

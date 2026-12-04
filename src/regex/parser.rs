@@ -1,5 +1,4 @@
 use std::iter::Peekable;
-use std::path::Component::ParentDir;
 use std::str::Chars;
 
 use super::ast::Regex;
