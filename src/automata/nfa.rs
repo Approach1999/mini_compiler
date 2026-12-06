@@ -213,6 +213,10 @@ impl Nfa {
     pub fn to_dfa(&self) -> Result<Dfa, DfaError> {
         Ok(self.determinize()?.dfa)
     }
+
+    pub fn initial_states(&self) -> HashSet<StateId> {
+        self.epsilon_closure(&HashSet::from([self.start]))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

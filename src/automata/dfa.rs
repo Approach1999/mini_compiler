@@ -87,7 +87,9 @@ impl Dfa {
     pub fn is_accepting(&self, state: StateId) -> bool {
         self.accepting.contains(&state)
     }
-
+    pub fn state_count(&self) -> usize {
+        self.state_count
+    }
     pub fn recognize(&self, input: &str) -> bool {
         let mut runner = self.runner();
 

@@ -17,6 +17,12 @@ struct NfaBuilder {
     transitions: HashMap<(StateId, Option<char>), HashSet<StateId>>,
 }
 
+/// 通用返回集合
+pub struct MultiRegexResult {
+    pub nfa: Nfa,
+    pub accepting_states: Vec<StateId>,
+}
+
 impl NfaBuilder {
     fn new() -> Self {
         Self {
@@ -50,6 +56,7 @@ impl NfaBuilder {
         }
     }
 
+    /// 根据正则表达式语法树构建NFA
     fn build(&mut self, regex: &Regex) -> Fragment {
         match regex {
             Regex::Empty => self.new_fragment(),
@@ -140,13 +147,17 @@ impl NfaBuilder {
     }
 
     /// 消费整个self，move 内部的非copy字段
-    fn finish(self, fragment: Fragment) -> Result<Nfa, NfaError> {
+    fn finish(
+        self,
+        start: StateId,
+        accepting: impl IntoIterator<Item = StateId>,
+    ) -> Result<Nfa, NfaError> {
         Nfa::new(
             self.state_count,
             self.alphabet,
             self.transitions,
-            fragment.start,
-            HashSet::from([fragment.end]),
+            start,
+            accepting.into_iter().collect(),
         )
     }
 }
@@ -156,7 +167,33 @@ pub fn to_nfa(regex: &Regex) -> Result<Nfa, NfaError> {
 
     let fragment = builder.build(regex);
 
-    builder.finish(fragment)
+    builder.finish(fragment.start, [fragment.end])
+}
+
+/// 约定：result.accepting_states[i] 表示第 i 个正则表达式规则对应的接受状态
+pub fn compile_many(regexes: &[&Regex]) -> Result<MultiRegexResult, NfaError> {
+    let mut builder = NfaBuilder::new();
+    let start = builder.new_state();
+
+    let mut accepting_states = Vec::<usize>::with_capacity(regexes.len());
+
+    for regex in regexes {
+        // 构造当前正则表达式的 Fragment
+        let fragment = builder.build(regex);
+        // 添加公共入口到 Fragment 的 ε 转移
+        builder.add_transition(start, None, fragment.start);
+        // 记录 Fragment 的接受状态
+        accepting_states.push(fragment.end);
+    }
+
+    // 调用 finish()
+    let nfa = builder.finish(start, accepting_states.iter().copied())?;
+
+    // 返回 MultiRegexResult
+    Ok(MultiRegexResult {
+        nfa: nfa,
+        accepting_states: accepting_states,
+    })
 }
 
 #[cfg(test)]
@@ -326,5 +363,184 @@ mod tests {
                 assert_eq!(minimal.recognize(&input), expected);
             }
         }
+    }
+
+    // ==========================================
+    // Multi-regex compilation
+    // ==========================================
+
+    #[test]
+    fn test_compile_many_empty() {
+        let result = compile_many(&[]).unwrap();
+
+        assert!(result.accepting_states.is_empty());
+
+        assert!(!result.nfa.recognize(""));
+        assert!(!result.nfa.recognize("a"));
+
+        let dfa = result.nfa.to_dfa().unwrap();
+
+        assert!(!dfa.recognize(""));
+        assert!(!dfa.recognize("a"));
+    }
+
+    #[test]
+    fn test_compile_many_single_regex() {
+        let regex = Literal('a');
+
+        let result = compile_many(&[&regex]).unwrap();
+
+        assert_eq!(result.accepting_states.len(), 1);
+
+        assert!(result.nfa.recognize("a"));
+        assert!(!result.nfa.recognize(""));
+        assert!(!result.nfa.recognize("b"));
+        assert!(!result.nfa.recognize("aa"));
+    }
+
+    #[test]
+    fn test_compile_many_union_language() {
+        let first = Literal('a');
+
+        let second = Concat(vec![Literal('b'), Literal('c')]);
+
+        let third = Plus(Box::new(Literal('d')));
+
+        let result = compile_many(&[&first, &second, &third]).unwrap();
+
+        for input in ["a", "bc", "d", "dd", "ddd"] {
+            assert!(result.nfa.recognize(input));
+        }
+
+        for input in ["", "b", "c", "ab", "ad", "bcd"] {
+            assert!(!result.nfa.recognize(input));
+        }
+    }
+
+    #[test]
+    fn test_compile_many_distinct_accepting_states() {
+        let regex = Literal('a');
+
+        // Identical regexes must still have distinct labels.
+        let result = compile_many(&[&regex, &regex, &regex]).unwrap();
+
+        assert_eq!(result.accepting_states.len(), 3);
+
+        let unique: HashSet<StateId> = result.accepting_states.iter().copied().collect();
+
+        assert_eq!(unique.len(), 3);
+    }
+
+    #[test]
+    fn test_compile_many_nullable_regex() {
+        let first = Epsilon;
+        let second = Literal('a');
+        let third = Empty;
+
+        let result = compile_many(&[&first, &second, &third]).unwrap();
+
+        let determinized = result.nfa.determinize().unwrap();
+        let initial_subset = &determinized.subsets[0];
+
+        assert!(determinized.dfa.recognize(""));
+
+        // Only the Epsilon rule accepts empty input.
+        assert!(initial_subset.contains(&result.accepting_states[0]));
+
+        assert!(!initial_subset.contains(&result.accepting_states[1]));
+
+        assert!(!initial_subset.contains(&result.accepting_states[2]));
+    }
+
+    // Returns all rule IDs matching the entire input.
+    fn matching_rules(result: &MultiRegexResult, input: &str) -> Vec<usize> {
+        let determinized = result.nfa.determinize().unwrap();
+
+        let mut state = 0;
+
+        for symbol in input.chars() {
+            match determinized.dfa.transition(state, symbol) {
+                Some(next) => state = next,
+                None => return Vec::new(),
+            }
+        }
+
+        let subset = &determinized.subsets[state];
+
+        result
+            .accepting_states
+            .iter()
+            .enumerate()
+            .filter_map(|(rule_id, accepting_state)| {
+                subset.contains(accepting_state).then_some(rule_id)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_compile_many_rule_mapping() {
+        let first = Literal('a');
+        let second = Literal('b');
+        let third = Literal('c');
+
+        let result = compile_many(&[&first, &second, &third]).unwrap();
+
+        assert_eq!(matching_rules(&result, "a"), vec![0]);
+        assert_eq!(matching_rules(&result, "b"), vec![1]);
+        assert_eq!(matching_rules(&result, "c"), vec![2]);
+
+        assert!(matching_rules(&result, "").is_empty());
+        assert!(matching_rules(&result, "x").is_empty());
+        assert!(matching_rules(&result, "ab").is_empty());
+    }
+
+    #[test]
+    fn test_compile_many_overlapping_rules() {
+        use crate::regex::parser::parse;
+
+        let keyword = parse("int").unwrap();
+
+        let identifier = parse("[a-zA-Z_][a-zA-Z0-9_]*").unwrap();
+
+        let integer = parse("[0-9]+").unwrap();
+
+        let result = compile_many(&[&keyword, &identifier, &integer]).unwrap();
+
+        // Both keyword and identifier match "int".
+        assert_eq!(matching_rules(&result, "int"), vec![0, 1]);
+
+        assert_eq!(matching_rules(&result, "integer"), vec![1]);
+        assert_eq!(matching_rules(&result, "int123"), vec![1]);
+        assert_eq!(matching_rules(&result, "_count"), vec![1]);
+
+        assert_eq!(matching_rules(&result, "123"), vec![2]);
+
+        assert!(matching_rules(&result, "").is_empty());
+        assert!(matching_rules(&result, "123abc").is_empty());
+    }
+
+    #[test]
+    fn test_compile_many_identical_rules() {
+        let regex = Literal('a');
+
+        let result = compile_many(&[&regex, &regex]).unwrap();
+
+        assert_eq!(matching_rules(&result, "a"), vec![0, 1]);
+        assert!(matching_rules(&result, "b").is_empty());
+    }
+
+    #[test]
+    fn test_compile_many_prefix_overlap() {
+        use crate::regex::parser::parse;
+
+        let assign = parse("=").unwrap();
+        let equal = parse("==").unwrap();
+
+        let result = compile_many(&[&assign, &equal]).unwrap();
+
+        assert_eq!(matching_rules(&result, "="), vec![0]);
+        assert_eq!(matching_rules(&result, "=="), vec![1]);
+
+        assert!(matching_rules(&result, "===").is_empty());
     }
 }
