@@ -6,7 +6,7 @@ use crate::{
         },
         parser::{
             Parser,
-            error::{Expected, ParseError, ParseErrorKind},
+            error::{Expected, ParseError},
             sets::{EXPR_STMT_FIRST, TYPE_FIRST},
             ty::classify_type,
         },
@@ -220,20 +220,6 @@ where
 
             _ => Err(self.unexpected(Expected::Statement)),
         }
-    }
-
-    fn report_error(&mut self, error: ParseError) {
-        if matches!(
-            &error.kind,
-            ParseErrorKind::UnexpectedToken {
-                found: Some(TokenKind::Error),
-                ..
-            }
-        ) {
-            return;
-        }
-
-        self.errors.push(error);
     }
 
     pub(super) fn parse_block(&mut self) -> Result<BlockId, ParseError> {

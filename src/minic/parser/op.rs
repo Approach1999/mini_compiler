@@ -11,7 +11,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub(super) enum Precedence {
-    Assignment = 1,
+    Assignment,
     LogicalOr,
     LogicalAnd,
     Equality,
@@ -23,10 +23,6 @@ pub(super) enum Precedence {
 }
 
 impl Precedence {
-    const fn power(self) -> u8 {
-        self as u8
-    }
-
     pub(super) fn satisfies(self, bound: Bound<Self>) -> bool {
         match bound {
             Bound::Included(min) => self >= min,
@@ -123,22 +119,6 @@ pub(super) struct PrefixOp {
 }
 
 impl PrefixOp {
-    pub(super) const START: TokenSet = {
-        let mut set = TokenSet::empty();
-        let mut i = 0;
-
-        while i < TokenKind::COUNT {
-            let kind = TokenKind::ALL[i];
-
-            if Self::from_token(kind).is_some() {
-                set = set.with(kind);
-            }
-
-            i += 1;
-        }
-
-        set
-    };
     pub(super) const fn from_token(kind: TokenKind) -> Option<Self> {
         use TokenKind::*;
 

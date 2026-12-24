@@ -12,6 +12,7 @@ use crate::{
     source::Span,
 };
 
+mod context;
 mod cursor;
 mod error;
 mod expr;
@@ -123,6 +124,20 @@ where
 
     fn at_set(&mut self, set: TokenSet) -> bool {
         self.current_kind().is_some_and(|kind| set.contains(kind))
+    }
+
+    fn report_error(&mut self, error: ParseError) {
+        if matches!(
+            &error.kind,
+            ParseErrorKind::UnexpectedToken {
+                found: Some(TokenKind::Error),
+                ..
+            }
+        ) {
+            return;
+        }
+
+        self.errors.push(error);
     }
 }
 

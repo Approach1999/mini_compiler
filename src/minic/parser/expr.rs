@@ -1,4 +1,4 @@
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow::Continue};
 
 use crate::{
     lexer::token::{Token, TokenKind},
@@ -6,6 +6,7 @@ use crate::{
         ast::{Expr, ExprId, ExprKind, LiteralKind},
         parser::{
             Parser,
+            context::ExprContext,
             error::{Expected, ParseError},
             op::{InfixKind, InfixOp, PostfixKind, PostfixOp, Precedence, PrefixOp},
         },
@@ -48,10 +49,10 @@ where
     }
 
     pub(super) fn parse_expr(&mut self) -> Result<ParsedExpr, ParseError> {
-        self.parse_expr_bp(Bound::Unbounded)
+        self.parse_expr_bp(ExprContext::root())
     }
 
-    fn parse_primary(&mut self) -> Result<ParsedExpr, ParseError> {
+    fn parse_primary(&mut self, ctx: ExprContext) -> Result<ParsedExpr, ParseError> {
         // 1. 获取当前 Token
         let token = self
             .current()
@@ -94,7 +95,7 @@ where
         }
     }
 
-    fn parse_prefix(&mut self) -> Result<ParsedExpr, ParseError> {
+    fn parse_prefix(&mut self, ctx: ExprContext) -> Result<ParsedExpr, ParseError> {
         let Some(op) = self.current_kind().and_then(PrefixOp::from_token) else {
             return self.parse_primary();
         };
@@ -144,7 +145,11 @@ where
         self.alloc_expr(expr_kind, span)
     }
 
-    fn parse_call(&mut self, callee: ParsedExpr) -> Result<ParsedExpr, ParseError> {
+    fn parse_call(
+        &mut self,
+        callee: ParsedExpr,
+        ctx: ExprContext,
+    ) -> Result<ParsedExpr, ParseError> {
         self.expect(TokenKind::LeftParen)?;
 
         let mut args = Vec::new();
@@ -175,18 +180,18 @@ where
         ))
     }
 
-    fn parse_expr_bp(&mut self, min_bp: Bound<Precedence>) -> Result<ParsedExpr, ParseError> {
-        let mut lhs = self.parse_prefix()?;
+    pub(super) fn parse_expr_bp(&mut self, ctx: ExprContext) -> Result<ParsedExpr, ParseError> {
+        let mut lhs = self.parse_prefix(ctx)?;
 
         while let Some(kind) = self.current_kind() {
             // 1. 处理后缀运算符
             if let Some(op) = PostfixOp::from_token(kind) {
-                if !op.left_binding_power().satisfies(min_bp) {
+                if !op.left_binding_power().satisfies(ctx.min_bp()) {
                     break;
                 }
 
                 lhs = match op.kind {
-                    PostfixKind::Call => self.parse_call(lhs)?,
+                    PostfixKind::Call => self.parse_call(lhs, ctx)?,
                 };
 
                 continue;
@@ -199,7 +204,7 @@ where
 
             let (lbp, rbp) = op.binding_power();
 
-            if !lbp.satisfies(min_bp) {
+            if !lbp.satisfies(ctx.min_bp()) {
                 break;
             }
 
@@ -207,7 +212,7 @@ where
             self.bump().expect("infix operator already matched");
 
             // 4. 递归解析右操作数
-            let rhs = self.parse_expr_bp(rbp)?;
+            let rhs = self.parse_expr_bp(ctx.operand(rbp))?;
 
             // 5. 构造新的表达式
             lhs = self.build_infix_expr(op.kind, lhs, rhs);
