@@ -11,4 +11,8 @@ impl Span {
             end: position,
         }
     }
+
+    pub const fn is_empty(self) -> bool {
+        self.start == self.end
+    }
 }

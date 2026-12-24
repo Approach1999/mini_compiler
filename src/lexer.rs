@@ -150,6 +150,11 @@ impl<'a> LexerRunner<'a> {
                         end,
                     };
 
+                    debug_assert!(
+                        !span.is_empty(),
+                        "lexer must never emit a zero-width source token"
+                    );
+
                     self.cursor = end;
 
                     let rule = &self.lexer.rules[rule_id];

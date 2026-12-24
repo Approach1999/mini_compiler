@@ -53,3 +53,7 @@ pub(super) const STMT_FIRST: TokenSet = CONTROL_FLOW_FIRST
 pub(super) const STMT_SYNC_START: TokenSet = CONTROL_FLOW_FIRST.union(TYPE_FIRST).with(LeftBrace);
 
 pub(super) const EXPR_RECOVERY_BASE: TokenSet = STMT_SYNC_START.with(Semicolon).with(RightBrace);
+
+pub(super) const SEMICOLON_RECOVERY: TokenSet = STMT_SYNC_START.with(RightBrace);
+
+pub(super) const CONDITION_RECOVERY: TokenSet = TokenSet::singleton(LeftBrace);

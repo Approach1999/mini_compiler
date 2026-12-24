@@ -47,6 +47,11 @@ fn parse_all(source: &str) -> (Ast, StringInterner, ExprId) {
         parser.current()
     );
 
+    assert!(
+        parser.errors.is_empty(),
+        "unexpected diagnostics for {source:?}: {:?}",
+        parser.errors
+    );
     (parser.ast, names, root.id)
 }
 
@@ -74,6 +79,7 @@ fn shape(ast: &Ast, names: &StringInterner, source: &str, id: ExprId) -> String 
             parts.extend(args.iter().map(|arg| child(*arg)));
             format!("({})", parts.join(" "))
         }
+        ExprKind::Error => format!("<error@{}..{}>", node.span.start, node.span.end),
         other => panic!("unexpected expression node: {other:?}"),
     }
 }
@@ -241,38 +247,75 @@ fn assert_parse_error(source: &str, expected: Expected, found: Option<K>, span: 
     );
 }
 
+// 对可恢复错误，同时核对树形、缺失位置、诊断序列和调用者看到的分隔符。
+// 这些用例从字节 0 开始，表达式后面只有 EOF 或单个分号。
+fn assert_recovered(
+    source: &str,
+    expected_shape: &str,
+    diagnostics: &[(Option<K>, Span)],
+) {
+    let mut names = StringInterner::new();
+    let mut parser = parser_for(source, &mut names);
+    let root = parser.parse_expr().expect("expected a recovered expression");
+
+    let end = source.strip_suffix(';').unwrap_or(source).len();
+    assert_eq!(root.span, Span { start: 0, end }, "{source:?}");
+    assert_eq!(
+        shape(&parser.ast, &*parser.interner, source, root.id),
+        expected_shape,
+        "{source:?}"
+    );
+
+    let expected_errors: Vec<_> = diagnostics
+        .iter()
+        .map(|&(found, span)| ParseError {
+            kind: ParseErrorKind::UnexpectedToken {
+                expected: Expected::Expression,
+                found,
+            },
+            span,
+        })
+        .collect();
+    assert_eq!(parser.errors, expected_errors, "{source:?}");
+
+    if end < source.len() {
+        let semi = parser.expect(K::Semicolon).expect("lost the semicolon");
+        assert_eq!(semi.span, Span { start: end, end: end + 1 });
+    }
+    assert!(parser.is_eof(), "{source:?}");
+}
+
 #[test]
 fn empty_input_needs_an_expression() {
-    assert_parse_error("", Expected::Expression, None, Span::empty(0));
+    assert_recovered("", "<error@0..0>", &[(None, Span::empty(0))]);
 }
 
 #[test]
 fn missing_operand_at_eof_includes_trailing_whitespace() {
-    assert_parse_error("a +  ", Expected::Expression, None, Span::empty(5));
+    assert_recovered("a +  ", "(Add a <error@5..5>)", &[(None, Span::empty(5))]);
 }
 
 #[test]
 fn prefix_without_operand() {
-    assert_parse_error("-", Expected::Expression, None, Span::empty(1));
+    assert_recovered("-", "(Neg <error@1..1>)", &[(None, Span::empty(1))]);
 }
 
 #[test]
 fn unexpected_semicolon_after_assignment() {
-    assert_parse_error(
+    assert_recovered(
         "a = ;",
-        Expected::Expression,
-        Some(K::Semicolon),
-        Span { start: 4, end: 5 },
+        "(Assign a <error@4..4>)",
+        &[(Some(K::Semicolon), Span { start: 4, end: 5 })],
     );
 }
 
 #[test]
 fn empty_group_is_not_an_expression() {
-    assert_parse_error(
+    // 外层 ParsedExpr 覆盖整个 ()，缺失的内部表达式位于右括号之前。
+    assert_recovered(
         "()",
-        Expected::Expression,
-        Some(K::RightParen),
-        Span { start: 1, end: 2 },
+        "<error@1..1>",
+        &[(Some(K::RightParen), Span { start: 1, end: 2 })],
     );
 }
 
@@ -298,31 +341,31 @@ fn missing_call_closer() {
 
 #[test]
 fn leading_comma_in_call() {
-    assert_parse_error(
+    assert_recovered(
         "f(,x)",
-        Expected::Expression,
-        Some(K::Comma),
-        Span { start: 2, end: 3 },
+        "(Call f <error@2..2> x)",
+        &[(Some(K::Comma), Span { start: 2, end: 3 })],
     );
 }
 
 #[test]
 fn trailing_comma_in_call() {
-    assert_parse_error(
+    assert_recovered(
         "f(x,)",
-        Expected::Expression,
-        Some(K::RightParen),
-        Span { start: 4, end: 5 },
+        "(Call f x <error@4..4>)",
+        &[(Some(K::RightParen), Span { start: 4, end: 5 })],
     );
 }
 
 #[test]
 fn consecutive_commas_in_call() {
-    assert_parse_error(
+    assert_recovered(
         "f(x,,,y)",
-        Expected::Expression,
-        Some(K::Comma),
-        Span { start: 4, end: 5 },
+        "(Call f x <error@4..4> <error@5..5> y)",
+        &[
+            (Some(K::Comma), Span { start: 4, end: 5 }),
+            (Some(K::Comma), Span { start: 5, end: 6 }),
+        ],
     );
 }
 
@@ -394,20 +437,84 @@ fn prefix_parse_success_does_not_mean_full_input_success() {
 
 #[test]
 fn recover_then_parse_the_next_expression() {
+    let source = "a + * 3; f(2);";
     let mut names = StringInterner::new();
-    let mut parser = parser_for("a + * 3; f(2);", &mut names);
-    assert!(parser.parse_expr().is_err());
-    assert!(parser.check(K::Star));
-    parser.synchronize_stmt();
-    assert!(parser.check(K::Identifier));
-    let root = parser.parse_expr().unwrap();
-    assert_eq!(parser.ast.expr(root.id).span, Span { start: 9, end: 13 });
-    assert!(matches!(
-        &parser.ast.expr(root.id).kind,
-        ExprKind::Call { .. }
-    ));
+    let mut parser = parser_for(source, &mut names);
+    let first = parser.parse_expr().expect("recover the missing operand");
+    assert_eq!(first.span, Span { start: 0, end: 7 });
+    assert_eq!(
+        shape(&parser.ast, &*parser.interner, source, first.id),
+        "(Add a (Mul <error@4..4> 3))"
+    );
+    assert_eq!(
+        parser.errors,
+        vec![ParseError {
+            kind: ParseErrorKind::UnexpectedToken {
+                expected: Expected::Expression,
+                found: Some(K::Star),
+            },
+            span: Span { start: 4, end: 5 },
+        }]
+    );
+    // 表达式已局部恢复，直接消费分号，无须语句同步。
+    assert_eq!(parser.expect(K::Semicolon).unwrap().span, Span { start: 7, end: 8 });
+    let second = parser.parse_expr().unwrap();
+    assert_eq!(second.span, Span { start: 9, end: 13 });
+    assert_eq!(parser.ast.expr(second.id).span, second.span);
+    assert_eq!(
+        shape(&parser.ast, &*parser.interner, source, second.id),
+        "(Call f 2)"
+    );
     parser.expect(K::Semicolon).unwrap();
     assert!(parser.is_eof());
+    assert_eq!(parser.errors.len(), 1);
+}
+
+#[test]
+fn recover_missing_operand_preserves_left_associativity() {
+    assert_recovered(
+        "1 * / 2;",
+        "(Div (Mul 1 <error@4..4>) 2)",
+        &[(Some(K::Slash), Span { start: 4, end: 5 })],
+    );
+}
+
+#[test]
+fn unrecoverable_call_can_still_synchronize_at_semicolon() {
+    let mut names = StringInterner::new();
+    let mut parser = parser_for("f(x y); f(2);", &mut names);
+    let err = parser.parse_expr().expect_err("expected a missing separator");
+    assert_eq!(err.span, Span { start: 4, end: 5 });
+    assert!(parser.check(K::Identifier));
+    parser.synchronize_stmt();
+    assert_eq!(parser.current().unwrap().span, Span { start: 8, end: 9 });
+    let root = parser.parse_expr().unwrap();
+    assert_eq!(root.span, Span { start: 8, end: 12 });
+    assert!(matches!(&parser.ast.expr(root.id).kind, ExprKind::Call { .. }));
+    parser.expect(K::Semicolon).unwrap();
+    assert!(parser.is_eof());
+}
+
+#[test]
+fn lexical_placeholder_keeps_its_span_without_a_duplicate_diagnostic() {
+    LEXER.with(|lexer| {
+        let source = "123abc + 2;";
+        let mut names = StringInterner::new();
+        let mut adapter = LexerAdapter::new(lexer.runner(source));
+        {
+            let mut parser = Parser::new(source, &mut adapter, &mut names);
+            let root = parser.parse_expr().unwrap();
+            assert_eq!(
+                shape(&parser.ast, &*parser.interner, source, root.id),
+                "(Add <error@0..6> 2)"
+            );
+            assert!(parser.errors.is_empty());
+            parser.expect(K::Semicolon).unwrap();
+            assert!(parser.is_eof());
+        }
+        assert_eq!(adapter.errors().len(), 1);
+        assert_eq!(adapter.errors()[0].span(), Span { start: 0, end: 6 });
+    });
 }
 
 #[test]

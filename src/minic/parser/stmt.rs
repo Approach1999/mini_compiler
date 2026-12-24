@@ -1,3 +1,4 @@
+use super::sets::{CONDITION_RECOVERY, SEMICOLON_RECOVERY};
 use crate::{
     lexer::token::{Token, TokenKind},
     minic::{
@@ -6,6 +7,7 @@ use crate::{
         },
         parser::{
             Parser,
+            context::ExprContext,
             error::{Expected, ParseError},
             sets::{EXPR_STMT_FIRST, TYPE_FIRST},
             ty::classify_type,
@@ -29,7 +31,7 @@ where
         }
 
         let expr = self.parse_expr()?;
-        let semi = self.expect(TokenKind::Semicolon)?;
+        let semi = self.expect_or_insert(TokenKind::Semicolon, SEMICOLON_RECOVERY)?;
 
         let span = Span {
             start: expr.span.start,
@@ -51,7 +53,9 @@ where
             Some(self.parse_expr()?.id)
         };
         // 4. 消费分号
-        let semi = self.expect(TokenKind::Semicolon)?.span;
+        let semi = self
+            .expect_or_insert(TokenKind::Semicolon, SEMICOLON_RECOVERY)?
+            .span;
         // 5. 构造 Span
         let span = Span {
             start: first.start,
@@ -86,7 +90,7 @@ where
         //    如果存在，解析初始化表达式
         //    同时确定 initializer 和 end
         let (initializer, end) = if self.eat(TokenKind::Assign).is_some() {
-            let expr = self.parse_expr()?;
+            let expr = self.parse_expr_bp(ExprContext::root().initializer())?;
 
             // 返回初始化表达式 ID 和结束位置
             (Some(expr.id), expr.span.end)
@@ -117,7 +121,7 @@ where
             declarators.push(self.parse_declarator()?);
         }
 
-        let semi = self.expect(TokenKind::Semicolon)?;
+        let semi = self.expect_or_insert(TokenKind::Semicolon, SEMICOLON_RECOVERY)?;
 
         let span = Span {
             start: ty.span.start,
@@ -130,9 +134,9 @@ where
     fn parse_condition(&mut self) -> Result<ExprId, ParseError> {
         self.expect(TokenKind::LeftParen)?;
 
-        let condition = self.parse_expr()?;
+        let condition = self.parse_expr_bp(ExprContext::root().condition())?;
 
-        self.expect(TokenKind::RightParen)?;
+        self.expect_or_insert(TokenKind::RightParen, CONDITION_RECOVERY)?;
 
         Ok(condition.id)
     }

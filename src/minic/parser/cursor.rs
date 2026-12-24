@@ -6,7 +6,8 @@ use crate::lexer::token::Token;
 pub(super) struct TokenCursor<I> {
     input: Fuse<I>,
     buffer: VecDeque<Token>,
-    position: usize, // 已经消费的Token数量
+    position: usize,         // 已经消费的 Token 数量
+    previous: Option<Token>, // 指向最近一次成功消费的输入 Token，尚未消费时为 None
 }
 
 impl<I> TokenCursor<I>
@@ -18,6 +19,7 @@ where
             input: input.fuse(),
             buffer: VecDeque::new(),
             position: 0,
+            previous: None,
         }
     }
 
@@ -46,6 +48,10 @@ where
         self.lookahead(0)
     }
 
+    pub(super) fn previous(&self) -> Option<Token> {
+        self.previous
+    }
+
     pub(super) fn bump(&mut self) -> Option<Token> {
         // 1. 确保当前 Token 已经进入缓冲区
         self.fill(0);
@@ -53,6 +59,7 @@ where
         let token = self.buffer.pop_front()?;
         // 3. 如果成功retrieve Token，更新 position
         self.position += 1;
+        self.previous = Some(token);
         // 4. 返回 Token
         Some(token)
     }

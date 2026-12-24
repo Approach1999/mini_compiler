@@ -14,6 +14,10 @@ pub enum ParseErrorKind {
         expected: Expected,
         found: Option<TokenKind>,
     },
+
+    MissingToken {
+        expected: TokenKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

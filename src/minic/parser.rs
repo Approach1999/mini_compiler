@@ -1,6 +1,9 @@
 use crate::{
     interner::StringInterner,
-    lexer::token::{Token, TokenKind},
+    lexer::token::{
+        Token,
+        TokenKind::{self, Error},
+    },
     minic::{
         ast::Ast,
         parser::{
@@ -81,6 +84,18 @@ where
         if self.check(kind) { self.bump() } else { None }
     }
 
+    fn previous(&self) -> Option<Token> {
+        self.cursor.previous()
+    }
+
+    fn previous_kind(&self) -> Option<TokenKind> {
+        self.previous().map(|token| token.kind)
+    }
+
+    fn previous_end(&self) -> usize {
+        self.previous().map_or(0, |token| token.span.end)
+    }
+
     fn unexpected(&mut self, expected: Expected) -> ParseError {
         let (found, span) = match self.current() {
             Some(token) => (Some(token.kind), token.span),
@@ -96,6 +111,37 @@ where
     pub fn expect(&mut self, kind: TokenKind) -> Result<Token, ParseError> {
         self.eat(kind)
             .ok_or_else(|| self.unexpected(Expected::Token(kind)))
+    }
+
+    fn expect_or_insert(
+        &mut self,
+        kind: TokenKind,
+        recovery: TokenSet,
+    ) -> Result<Token, ParseError> {
+        // 1. 尝试使用 eat() 正常消费 Token
+        if let Some(token) = self.eat(kind) {
+            return Ok(token);
+        }
+        // 2. 检查是否满足恢复条件
+        //    EOF 或 at_set(recovery)
+
+        // 3. 构造 synthetic Token
+
+        // 4. 利用 synthetic Token 的 Span 报告 MissingToken
+
+        // 5. 返回合成 Token
+
+        // 6. 无法恢复则返回 UnexpectedToken
+        if self.is_eof() || self.at_set(recovery) {
+            let syn_token = Token::synthetic(kind, self.previous_end());
+            self.report_error(ParseError {
+                kind: ParseErrorKind::MissingToken { expected: kind },
+                span: syn_token.span,
+            });
+            Ok(syn_token)
+        } else {
+            Err(self.unexpected(Expected::Token(kind)))
+        }
     }
 
     /// 同步 Token 进行错误恢复

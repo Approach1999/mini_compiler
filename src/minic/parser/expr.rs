@@ -5,10 +5,11 @@ use crate::{
     minic::{
         ast::{Expr, ExprId, ExprKind, LiteralKind},
         parser::{
-            Parser,
+            Parser, TokenSet,
             context::ExprContext,
             error::{Expected, ParseError},
             op::{InfixKind, InfixOp, PostfixKind, PostfixOp, Precedence, PrefixOp},
+            sets,
         },
     },
     source::Span,
@@ -54,13 +55,14 @@ where
 
     fn parse_primary(&mut self, ctx: ExprContext) -> Result<ParsedExpr, ParseError> {
         // 1. 获取当前 Token
-        let token = self
-            .current()
-            .ok_or_else(|| self.unexpected(Expected::Expression))?;
+        let Some(token) = self.current() else {
+            return self.recover_expr(ctx);
+        };
 
         // 2. 使用 PrimaryKind::from_token() 分类
-        let kind = PrimaryKind::from_token(token.kind)
-            .ok_or_else(|| self.unexpected(Expected::Expression))?;
+        let Some(kind) = PrimaryKind::from_token(token.kind) else {
+            return self.recover_expr(ctx);
+        };
 
         // 3. 分类失败则返回 Expected::Expression（上面已处理）
 
@@ -80,7 +82,7 @@ where
             }
 
             PrimaryKind::Group => {
-                let inner = self.parse_expr()?;
+                let inner = self.parse_expr_bp(ctx.grouped())?;
                 let right_paren = self.expect(TokenKind::RightParen)?;
 
                 // 分组本身不生成 AST 节点，但把括号范围保留给外层表达式用于计算 Span。
@@ -97,12 +99,12 @@ where
 
     fn parse_prefix(&mut self, ctx: ExprContext) -> Result<ParsedExpr, ParseError> {
         let Some(op) = self.current_kind().and_then(PrefixOp::from_token) else {
-            return self.parse_primary();
+            return self.parse_primary(ctx);
         };
 
         let token = self.bump().expect("prefix operator already matched"); // 不可能返回 None, 除非编译器自己有 bug
 
-        let operand = self.parse_expr_bp(op.right_binding_power())?;
+        let operand = self.parse_expr_bp(ctx.operand(op.right_binding_power()))?;
 
         let span = Span {
             start: token.span.start,
@@ -153,10 +155,11 @@ where
         self.expect(TokenKind::LeftParen)?;
 
         let mut args = Vec::new();
+        let args_ctx = ctx.argument();
 
         if !self.check(TokenKind::RightParen) {
             loop {
-                args.push(self.parse_expr()?.id);
+                args.push(self.parse_expr_bp(args_ctx)?.id);
 
                 if self.eat(TokenKind::Comma).is_none() {
                     break;
@@ -219,5 +222,39 @@ where
         }
 
         Ok(lhs)
+    }
+
+    fn recover_expr(&mut self, ctx: ExprContext) -> Result<ParsedExpr, ParseError> {
+        let position = match self.current() {
+            // EOF
+            None => self.source.len(),
+
+            // 已经由 Lexer 报告的错误
+            Some(token) if token.kind == TokenKind::Error => {
+                self.bump();
+
+                return Ok(self.alloc_expr(ExprKind::Error, token.span));
+            }
+
+            // 缺失操作数，保留当前 Token
+            Some(token)
+                if ctx.recovery().contains(token.kind)
+                    || InfixOp::from_token(token.kind).is_some() =>
+            {
+                token.span.start
+            }
+
+            // 当前层无法恢复
+            Some(_) => {
+                return Err(self.unexpected(Expected::Expression));
+            }
+        };
+
+        // 报告缺失表达式
+        let error = self.unexpected(Expected::Expression);
+        self.report_error(error);
+
+        // 插入零长度错误节点
+        Ok(self.alloc_expr(ExprKind::Error, Span::empty(position)))
     }
 }

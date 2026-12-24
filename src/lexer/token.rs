@@ -92,3 +92,16 @@ pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
 }
+
+impl Token {
+    pub fn synthetic(kind: TokenKind, position: usize) -> Self {
+        Self {
+            kind,
+            span: Span::empty(position),
+        }
+    }
+
+    pub const fn is_synthetic(&self) -> bool {
+        self.span.is_empty()
+    }
+}
