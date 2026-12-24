@@ -521,15 +521,15 @@ fn infix_precedence_and_associativity() {
     for &level in table {
         let bp = InfixOp::from_token(level[0]).unwrap().binding_power();
         if let Some((prev_left, prev_right)) = previous {
-            assert!(bp.0 > prev_left && bp.0 >= prev_right);
+            assert!(bp.0 > prev_left && bp.0.satisfies(prev_right));
         }
         for &kind in level {
             assert_eq!(InfixOp::from_token(kind).unwrap().binding_power(), bp);
         }
         if level[0] == K::Assign {
-            assert_eq!(bp.0, bp.1);
+            assert_eq!(bp.1, std::ops::Bound::Included(bp.0));
         } else {
-            assert!(bp.0 < bp.1);
+            assert_eq!(bp.1, std::ops::Bound::Excluded(bp.0));
         }
         previous = Some(bp);
     }
@@ -543,7 +543,9 @@ fn call_binds_inside_prefix_but_multiplication_does_not() {
         .left_binding_power();
     for kind in [K::Minus, K::Plus, K::Not] {
         let prefix = PrefixOp::from_token(kind).unwrap().right_binding_power();
-        assert!(mul < prefix && prefix <= call);
+        assert!(matches!(prefix, std::ops::Bound::Included(p) if mul < p && p <= call));
+        assert!(!mul.satisfies(prefix));
+        assert!(call.satisfies(prefix));
     }
     for delimiter in [K::RightParen, K::Comma, K::Semicolon] {
         assert!(InfixOp::from_token(delimiter).is_none());

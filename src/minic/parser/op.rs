@@ -1,3 +1,5 @@
+use std::ops::Bound;
+
 use crate::{
     lexer::token::TokenKind,
     minic::{
@@ -8,7 +10,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
-enum Precedence {
+pub(super) enum Precedence {
     Assignment = 1,
     LogicalOr,
     LogicalAnd,
@@ -23,6 +25,14 @@ enum Precedence {
 impl Precedence {
     const fn power(self) -> u8 {
         self as u8
+    }
+
+    pub(super) fn satisfies(self, bound: Bound<Self>) -> bool {
+        match bound {
+            Bound::Included(min) => self >= min,
+            Bound::Excluded(min) => self > min,
+            Bound::Unbounded => true,
+        }
     }
 }
 
@@ -46,15 +56,16 @@ pub(super) struct InfixOp {
 }
 
 impl InfixOp {
-    pub(super) const fn binding_power(self) -> (u8, u8) {
-        let p = self.precedence.power();
+    pub(super) const fn binding_power(self) -> (Precedence, Bound<Precedence>) {
+        let p = self.precedence;
 
-        match self.associativity {
-            Associativity::Left => (p, p + 1),
-            Associativity::Right => (p, p),
-        }
+        let right = match self.associativity {
+            Associativity::Left => Bound::Excluded(p),
+            Associativity::Right => Bound::Included(p),
+        };
+
+        (p, right)
     }
-
     const fn left(kind: InfixKind, precedence: Precedence) -> Self {
         Self {
             kind,
@@ -144,9 +155,8 @@ impl PrefixOp {
             precedence: Precedence::Prefix,
         })
     }
-
-    pub(super) const fn right_binding_power(self) -> u8 {
-        self.precedence.power()
+    pub(super) const fn right_binding_power(self) -> Bound<Precedence> {
+        Bound::Included(self.precedence)
     }
 }
 
@@ -175,7 +185,7 @@ impl PostfixOp {
         })
     }
 
-    pub(super) const fn left_binding_power(self) -> u8 {
-        self.precedence.power()
+    pub(super) const fn left_binding_power(self) -> Precedence {
+        self.precedence
     }
 }

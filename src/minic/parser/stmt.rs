@@ -7,7 +7,7 @@ use crate::{
         parser::{
             Parser,
             error::{Expected, ParseError, ParseErrorKind},
-            sets::{EXPR_START, EXPR_STMT_FIRST, TYPE_FIRST, TYPE_START},
+            sets::{EXPR_STMT_FIRST, TYPE_FIRST},
             ty::classify_type,
         },
     },

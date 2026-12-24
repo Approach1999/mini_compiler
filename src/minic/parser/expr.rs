@@ -1,3 +1,5 @@
+use std::ops::Bound;
+
 use crate::{
     lexer::token::{Token, TokenKind},
     minic::{
@@ -5,7 +7,7 @@ use crate::{
         parser::{
             Parser,
             error::{Expected, ParseError},
-            op::{InfixKind, InfixOp, PostfixKind, PostfixOp, PrefixOp},
+            op::{InfixKind, InfixOp, PostfixKind, PostfixOp, Precedence, PrefixOp},
         },
     },
     source::Span,
@@ -46,7 +48,7 @@ where
     }
 
     pub(super) fn parse_expr(&mut self) -> Result<ParsedExpr, ParseError> {
-        self.parse_expr_bp(0)
+        self.parse_expr_bp(Bound::Unbounded)
     }
 
     fn parse_primary(&mut self) -> Result<ParsedExpr, ParseError> {
@@ -66,10 +68,9 @@ where
 
         // 5. 根据 PrimaryKind 进行分派
         match kind {
-            PrimaryKind::Integer => Ok(self.alloc_expr(
-                ExprKind::Literal(LiteralKind::Integer),
-                token.span,
-            )),
+            PrimaryKind::Integer => {
+                Ok(self.alloc_expr(ExprKind::Literal(LiteralKind::Integer), token.span))
+            }
 
             PrimaryKind::Identifier => {
                 let name = self.interner.intern(self.lexeme(token.span));
@@ -174,13 +175,13 @@ where
         ))
     }
 
-    fn parse_expr_bp(&mut self, min_bp: u8) -> Result<ParsedExpr, ParseError> {
+    fn parse_expr_bp(&mut self, min_bp: Bound<Precedence>) -> Result<ParsedExpr, ParseError> {
         let mut lhs = self.parse_prefix()?;
 
         while let Some(kind) = self.current_kind() {
             // 1. 处理后缀运算符
             if let Some(op) = PostfixOp::from_token(kind) {
-                if op.left_binding_power() < min_bp {
+                if !op.left_binding_power().satisfies(min_bp) {
                     break;
                 }
 
@@ -198,7 +199,7 @@ where
 
             let (lbp, rbp) = op.binding_power();
 
-            if lbp < min_bp {
+            if !lbp.satisfies(min_bp) {
                 break;
             }
 
