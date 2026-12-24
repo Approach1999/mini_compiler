@@ -30,6 +30,14 @@ pub enum LexerError {
     UnexpectedChar { ch: char, span: Span },
 }
 
+impl LexerError {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::UnexpectedChar { span, .. } => *span,
+        }
+    }
+}
+
 struct RuleMetadata {
     kind: TokenKind,
     skip: bool,

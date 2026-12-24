@@ -20,24 +20,36 @@ pub struct Stmt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VarDeclarator {
+    pub name: NameId,
+    pub initializer: Option<ExprId>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfBranch {
+    pub condition: ExprId,
+    pub body: BlockId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
     VarDecl {
         ty: TypeSyntax,
-        name: NameId,
-        initializer: Option<ExprId>,
+        declarators: Vec<VarDeclarator>,
     },
 
     Expr(ExprId),
 
     If {
-        condition: ExprId,
-        then_branch: StmtId,
-        else_branch: Option<StmtId>,
+        branches: Vec<IfBranch>,
+        else_branch: Option<BlockId>,
     },
 
     While {
         condition: ExprId,
-        body: StmtId,
+        body: BlockId,
     },
 
     Return(Option<ExprId>),
@@ -45,4 +57,6 @@ pub enum StmtKind {
     Block(BlockId),
 
     Empty,
+
+    Error,
 }

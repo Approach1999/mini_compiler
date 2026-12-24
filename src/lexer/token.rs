@@ -1,7 +1,35 @@
 use crate::source::Span;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TokenKind {
+macro_rules! define_token_kinds {
+    ($($kind:ident),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum TokenKind {
+            $($kind,)+
+        }
+
+        impl TokenKind {
+            pub const ALL: &'static [Self] = &[
+                $(Self::$kind,)+
+            ];
+
+            pub const COUNT: usize = Self::ALL.len();
+
+            pub const fn index(self) -> usize {
+                self as usize
+            }
+
+            pub const fn from_index(index: usize) -> Option<Self> {
+                if index < Self::COUNT {
+                    Some(Self::ALL[index])
+                } else {
+                    None
+                }
+            }
+        }
+    };
+}
+
+define_token_kinds! {
     // Keywords
     KeywordInt,
     KeywordVoid,
@@ -55,6 +83,9 @@ pub enum TokenKind {
     // Comment annotation
     LineCommentStart,
     BlockCommentStart,
+
+    // 占位Token，避免解析时出现级联错误
+    Error,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Token {

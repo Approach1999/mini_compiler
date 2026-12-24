@@ -27,6 +27,16 @@ pub enum MiniCLexerError {
     UnterminatedBlockComment { span: Span },
 }
 
+impl MiniCLexerError {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::InvalidNumber { span } | Self::UnterminatedBlockComment { span } => *span,
+
+            Self::Lexical(error) => error.span(),
+        }
+    }
+}
+
 fn lexer_rules() -> Result<Vec<LexerRule>, ParseError> {
     use TokenKind::*;
 

@@ -3,3 +3,12 @@ pub struct Span {
     pub start: usize,
     pub end: usize,
 }
+
+impl Span {
+    pub fn empty(position: usize) -> Self {
+        Self {
+            start: position,
+            end: position,
+        }
+    }
+}

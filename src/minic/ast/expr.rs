@@ -42,4 +42,6 @@ pub enum ExprKind {
         callee: ExprId,
         args: Vec<ExprId>,
     },
+
+    Error,
 }
