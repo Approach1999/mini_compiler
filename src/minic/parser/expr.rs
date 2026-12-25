@@ -1,15 +1,12 @@
-use std::ops::{Bound, ControlFlow::Continue};
-
 use crate::{
     lexer::token::{Token, TokenKind},
     minic::{
         ast::{Expr, ExprId, ExprKind, LiteralKind},
         parser::{
-            Parser, TokenSet,
+            Parser,
             context::ExprContext,
             error::{Expected, ParseError},
-            op::{InfixKind, InfixOp, PostfixKind, PostfixOp, Precedence, PrefixOp},
-            sets,
+            op::{InfixKind, InfixOp, PostfixKind, PostfixOp, PrefixOp},
         },
     },
     source::Span,
@@ -17,7 +14,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PrimaryKind {
-    Integer,
+    Literal(LiteralKind),
     Identifier,
     Group,
 }
@@ -25,7 +22,8 @@ pub(super) enum PrimaryKind {
 impl PrimaryKind {
     pub(super) const fn from_token(kind: TokenKind) -> Option<Self> {
         match kind {
-            TokenKind::Integer => Some(Self::Integer),
+            TokenKind::Integer => Some(Self::Literal(LiteralKind::Integer)),
+            TokenKind::Float => Some(Self::Literal(LiteralKind::Float)),
             TokenKind::Identifier => Some(Self::Identifier),
             TokenKind::LeftParen => Some(Self::Group),
             _ => None,
@@ -71,9 +69,7 @@ where
 
         // 5. 根据 PrimaryKind 进行分派
         match kind {
-            PrimaryKind::Integer => {
-                Ok(self.alloc_expr(ExprKind::Literal(LiteralKind::Integer), token.span))
-            }
+            PrimaryKind::Literal(kind) => Ok(self.alloc_expr(ExprKind::Literal(kind), token.span)),
 
             PrimaryKind::Identifier => {
                 let name = self.interner.intern(self.lexeme(token.span));

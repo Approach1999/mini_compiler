@@ -1,6 +1,7 @@
 pub mod expr;
 pub mod function;
 pub mod stmt;
+mod tree;
 pub mod ty;
 
 pub use expr::*;

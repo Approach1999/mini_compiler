@@ -44,7 +44,14 @@ fn lexer_rules() -> Result<Vec<LexerRule>, ParseError> {
         // Identifiers and literals
         (Identifier, r"[a-zA-Z_][a-zA-Z0-9_]*", false),
         (Integer, r"[0-9]+", false),
-        (InvalidNumber, r"[0-9]+[a-zA-Z_][a-zA-Z0-9_]*", false),
+        (Float, r"[0-9]+\.[0-9]+", false),
+        (Float, r"[0-9]+(\.[0-9]+)?[eE][+\-]?[0-9]+", false),
+        // 同长度时优先选前面的合法规则，非法数字则整体报错。
+        (
+            InvalidNumber,
+            r"([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+\-]?)?[a-zA-Z0-9_.]*",
+            false,
+        ),
         // Arithmetic operators
         (Plus, r"\+", false),
         (Minus, "-", false),
@@ -215,7 +222,7 @@ mod tests {
     fn test_minic_lexer_build() {
         let rules = lexer_rules().unwrap();
 
-        assert_eq!(rules.len(), 29);
+        assert_eq!(rules.len(), 31);
 
         assert!(Lexer::new(&rules).is_ok());
     }
@@ -321,10 +328,50 @@ mod tests {
     }
 
     #[test]
+    fn test_float_literals() {
+        let lexer = MiniCLexer::new().unwrap();
+
+        for source in ["0.0", "12.34", "1e3", "2E+10", "3e-2", "6.02E23", "1.2e-03"] {
+            let mut runner = lexer.runner(source);
+            let token = runner.next().unwrap().unwrap();
+            assert_eq!(token.kind, TokenKind::Float, "{source}");
+            assert_eq!(&source[token.span.start..token.span.end], source);
+            assert_eq!(runner.next(), None);
+        }
+    }
+
+    #[test]
+    fn test_float_operator_boundaries() {
+        use TokenKind::*;
+
+        assert_eq!(
+            tokenize("-1.5e-2+3E+4-5*e10"),
+            vec![Minus, Float, Plus, Float, Minus, Integer, Star, Identifier]
+        );
+    }
+
+    #[test]
     fn test_invalid_number() {
         let lexer = MiniCLexer::new().unwrap();
 
-        for source in ["123abc", "123f", "12_34", "0xff", "123abc456"] {
+        for source in [
+            "123abc",
+            "123f",
+            "12_34",
+            "0xff",
+            "123abc456",
+            ".5",
+            "1.",
+            "1.e2",
+            "1.2.3",
+            "1e",
+            "1E+",
+            "1.2e-",
+            "1e2.3",
+            "1e2e3",
+            "1.2f",
+            "3E-2abc",
+        ] {
             let mut runner = lexer.runner(source);
 
             assert_eq!(
@@ -339,6 +386,22 @@ mod tests {
 
             assert_eq!(runner.next(), None);
         }
+    }
+
+    #[test]
+    fn test_incomplete_exponent_recovery() {
+        let lexer = MiniCLexer::new().unwrap();
+        let mut runner = lexer.runner("1.2e-;42");
+
+        assert_eq!(
+            runner.next(),
+            Some(Err(MiniCLexerError::InvalidNumber {
+                span: Span { start: 0, end: 5 },
+            }))
+        );
+        assert_eq!(runner.next().unwrap().unwrap().kind, TokenKind::Semicolon);
+        assert_eq!(runner.next().unwrap().unwrap().kind, TokenKind::Integer);
+        assert_eq!(runner.next(), None);
     }
 
     #[test]

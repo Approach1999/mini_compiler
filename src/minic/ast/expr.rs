@@ -14,6 +14,7 @@ pub struct Expr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LiteralKind {
     Integer,
+    Float,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

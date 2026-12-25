@@ -63,9 +63,7 @@ fn shape(ast: &Ast, names: &StringInterner, source: &str, id: ExprId) -> String 
 
     #[allow(unreachable_patterns)]
     match &node.kind {
-        ExprKind::Literal(LiteralKind::Integer) => {
-            source[node.span.start..node.span.end].to_owned()
-        }
+        ExprKind::Literal(_) => source[node.span.start..node.span.end].to_owned(),
         ExprKind::Identifier(name) => names.resolve(*name).to_owned(),
         ExprKind::Unary { op, operand } => format!("({op:?} {})", child(*operand)),
         ExprKind::Binary { op, lhs, rhs } => {
@@ -99,6 +97,7 @@ macro_rules! expr_cases {
 
 expr_cases! {
     integer_literal: "123" => "123",
+    float_precedence: "2.5 + x * -1E-3" => "(Add 2.5 (Mul x (Neg 1E-3)))",
     identifier: "value_2" => "value_2",
     nested_group: "(((a)))" => "a",
     unary_plus: "+a" => "(Pos a)",
@@ -142,6 +141,17 @@ expr_cases! {
 }
 
 // ---------- Span 与字符串驻留 ----------
+
+#[test]
+fn float_literals_keep_kind_and_span() {
+    for literal in ["0.25", "2E3", "1.0e-02"] {
+        let source = format!("(({literal}))");
+        let (ast, _, root) = parse_all(&source);
+        let node = ast.expr(root);
+        assert_eq!(node.kind, ExprKind::Literal(LiteralKind::Float));
+        assert_eq!(&source[node.span.start..node.span.end], literal);
+    }
+}
 
 #[test]
 fn grouped_literal_keeps_its_own_span() {

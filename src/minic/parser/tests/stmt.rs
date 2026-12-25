@@ -7,7 +7,7 @@ use super::super::sets::{CONDITION_RECOVERY, SEMICOLON_RECOVERY};
 use super::super::{Expected, ParseError, ParseErrorKind, Parser, TokenSet};
 use crate::interner::StringInterner;
 use crate::lexer::token::{Token, TokenKind as K};
-use crate::minic::ast::{Ast, BlockId, ExprId, ExprKind, LiteralKind, StmtId, StmtKind, TypeKind};
+use crate::minic::ast::{Ast, BlockId, ExprId, ExprKind, StmtId, StmtKind, TypeKind};
 use crate::minic::lexer::{MiniCLexer, MiniCLexerError};
 use crate::source::Span;
 
@@ -71,7 +71,7 @@ impl Tree<'_> {
         let node = self.ast.expr(id);
         match &node.kind {
             ExprKind::Identifier(name) => self.names.resolve(*name).to_owned(),
-            ExprKind::Literal(LiteralKind::Integer) => self.slice(node.span).to_owned(),
+            ExprKind::Literal(_) => self.slice(node.span).to_owned(),
             ExprKind::Unary { op, operand } => format!("({op:?} {})", self.expr(*operand)),
             ExprKind::Binary { op, lhs, rhs } => {
                 format!("({op:?} {} {})", self.expr(*lhs), self.expr(*rhs))
@@ -167,6 +167,7 @@ macro_rules! cases {
 cases! {
     empty_stmt: ";" => ";";
     literal_stmt: "42;" => "(expr 42)";
+    float_stmt: "1.5e+2 / 3;" => "(expr (Div 1.5e+2 3))";
     identifier_stmt: "value_2;" => "(expr value_2)";
     grouped_stmt: "((a+b));" => "(expr (Add a b))";
     positive_stmt: "+n;" => "(expr (Pos n))";
