@@ -8,7 +8,7 @@ pub use function::*;
 pub use stmt::*;
 pub use ty::*;
 
-use crate::arena::Arena;
+use crate::{arena::Arena, interner::NameId, source::Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -90,6 +90,12 @@ impl Default for Ast {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ident {
+    pub name: NameId,
+    pub span: Span,
 }
 
 #[cfg(test)]
@@ -179,7 +185,10 @@ mod tests {
                 kind: TypeKind::Int,
                 span: Span { start: 0, end: 3 },
             },
-            name,
+            ident: Ident {
+                name,
+                span: Span { start: 4, end: 8 },
+            },
             params: Vec::new(),
             body: block,
             span: Span {
@@ -197,7 +206,7 @@ mod tests {
 
         let function = ast.function(ast.program().functions[0]);
 
-        assert_eq!(names.resolve(function.name), "main");
+        assert_eq!(names.resolve(function.ident.name), "main");
 
         let block = ast.block(function.body);
         let stmt = ast.stmt(block.statements[0]);

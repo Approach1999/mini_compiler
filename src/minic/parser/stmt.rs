@@ -82,10 +82,8 @@ where
 
     fn parse_declarator(&mut self) -> Result<VarDeclarator, ParseError> {
         // 1. 消费 Identifier
-        let iden = self.expect(TokenKind::Identifier)?;
-
         // 2. 获取源码切片并驻留标识符
-        let name = self.interner.intern(self.lexeme(iden.span));
+        let ident = self.parse_identifier()?;
         // 3. 尝试消费 Assign
         //    如果存在，解析初始化表达式
         //    同时确定 initializer 和 end
@@ -96,17 +94,17 @@ where
             (Some(expr.id), expr.span.end)
         } else {
             // 返回空初始化器和标识符的结束位置
-            (None, iden.span.end)
+            (None, ident.span.end)
         };
 
         // 4. 构造 Span
         let span = Span {
-            start: iden.span.start,
+            start: ident.span.start,
             end,
         };
         // 5. 返回 VarDeclarator
         Ok(VarDeclarator {
-            name,
+            ident,
             initializer,
             span,
         })
@@ -115,11 +113,7 @@ where
     fn parse_var_decl(&mut self) -> Result<StmtId, ParseError> {
         let ty = self.parse_type()?;
 
-        let mut declarators = vec![self.parse_declarator()?];
-
-        while self.eat(TokenKind::Comma).is_some() {
-            declarators.push(self.parse_declarator()?);
-        }
+        let declarators = self.parse_comma_list(Self::parse_declarator)?;
 
         let semi = self.expect_or_insert(TokenKind::Semicolon, SEMICOLON_RECOVERY)?;
 

@@ -1,5 +1,6 @@
 use crate::arena::Id;
 use crate::interner::NameId;
+use crate::minic::ast::Ident;
 use crate::minic::ast::expr::{Expr, ExprId};
 use crate::minic::ast::ty::TypeSyntax;
 use crate::source::Span;
@@ -21,7 +22,7 @@ pub struct Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarDeclarator {
-    pub name: NameId,
+    pub ident: Ident,
     pub initializer: Option<ExprId>,
     pub span: Span,
 }

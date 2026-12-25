@@ -57,3 +57,5 @@ pub(super) const EXPR_RECOVERY_BASE: TokenSet = STMT_SYNC_START.with(Semicolon).
 pub(super) const SEMICOLON_RECOVERY: TokenSet = STMT_SYNC_START.with(RightBrace);
 
 pub(super) const CONDITION_RECOVERY: TokenSet = TokenSet::singleton(LeftBrace);
+
+pub(super) const PARAMETER_LIST_RECOVERY: TokenSet = TokenSet::singleton(LeftBrace);

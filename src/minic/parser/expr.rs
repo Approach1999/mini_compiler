@@ -154,18 +154,13 @@ where
     ) -> Result<ParsedExpr, ParseError> {
         self.expect(TokenKind::LeftParen)?;
 
-        let mut args = Vec::new();
         let args_ctx = ctx.argument();
 
-        if !self.check(TokenKind::RightParen) {
-            loop {
-                args.push(self.parse_expr_bp(args_ctx)?.id);
-
-                if self.eat(TokenKind::Comma).is_none() {
-                    break;
-                }
-            }
-        }
+        let args = if self.check(TokenKind::RightParen) {
+            Vec::new()
+        } else {
+            self.parse_comma_list(|parser| parser.parse_expr_bp(args_ctx).map(|expr| expr.id))?
+        };
 
         let right_paren = self.expect(TokenKind::RightParen)?;
 

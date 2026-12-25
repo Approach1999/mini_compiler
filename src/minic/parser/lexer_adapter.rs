@@ -5,24 +5,24 @@ use crate::{
     minic::lexer::MiniCLexerError,
 };
 
-pub(super) struct LexerAdapter<I> {
+pub(in crate::minic) struct LexerAdapter<I> {
     input: I,
     errors: Vec<MiniCLexerError>,
 }
 
 impl<I> LexerAdapter<I> {
-    pub(super) fn new(input: I) -> Self {
+    pub(crate) fn new(input: I) -> Self {
         Self {
             input,
             errors: Vec::new(),
         }
     }
 
-    pub(super) fn errors(&self) -> &[MiniCLexerError] {
+    pub(crate) fn errors(&self) -> &[MiniCLexerError] {
         &self.errors
     }
 
-    pub(super) fn into_errors(self) -> Vec<MiniCLexerError> {
+    pub(crate) fn into_errors(self) -> Vec<MiniCLexerError> {
         self.errors
     }
 }

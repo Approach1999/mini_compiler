@@ -5,20 +5,24 @@ use crate::{
         TokenKind::{self, Error},
     },
     minic::{
-        ast::Ast,
+        ast::{Ast, Ident},
         parser::{
             cursor::TokenCursor,
-            error::{Expected, ParseError, ParseErrorKind},
+            sets::TYPE_FIRST,
             token_set::TokenSet,
         },
     },
     source::Span,
 };
 
+pub use error::{Expected, ParseError, ParseErrorKind};
+pub(in crate::minic) use lexer_adapter::LexerAdapter;
+
 mod context;
 mod cursor;
 mod error;
 mod expr;
+mod function;
 mod lexer_adapter;
 mod op;
 mod sets;
@@ -40,6 +44,11 @@ pub struct Parser<'src, 'ctx, I> {
     interner: &'ctx mut StringInterner,
 
     errors: Vec<ParseError>,
+}
+
+pub struct ParseResult {
+    pub ast: Ast,
+    pub errors: Vec<ParseError>,
 }
 
 impl<'src, 'ctx, I> Parser<'src, 'ctx, I>
@@ -185,7 +194,124 @@ where
 
         self.errors.push(error);
     }
+
+    fn parse_comma_list<T>(
+        &mut self,
+        mut parse_item: impl FnMut(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<Vec<T>, ParseError> {
+        // 1. 调用 parse_item 解析第一个元素
+        let first = parse_item(self)?;
+        // 2. 初始化 Vec
+        let mut items = vec![first];
+        // 3. 循环尝试消费逗号
+
+        // 4. 每消费一个逗号，解析一个新元素
+        while self.eat(TokenKind::Comma).is_some() {
+            items.push(parse_item(self)?);
+        }
+        // 5. 返回列表
+        Ok(items)
+    }
+
+    fn parse_identifier(&mut self) -> Result<Ident, ParseError> {
+        // 1. 消费 Identifier Token
+        let span = self.expect(TokenKind::Identifier)?.span;
+
+        // 2. 获取源码切片
+        let src = self.lexeme(span);
+
+        // 3. 驻留字符串，获得 NameId
+        let name = self.interner.intern(src);
+
+        // 4. 构造并返回 Ident
+        Ok(Ident { name, span })
+    }
+
+    fn skip_balanced(&mut self, open: TokenKind, close: TokenKind) {
+        debug_assert_ne!(open, close);
+
+        self.eat(open).expect("expected opening delimiter");
+
+        let mut depth: usize = 1;
+
+        while let Some(token) = self.bump() {
+            match token.kind {
+                kind if kind == open => {
+                    depth += 1;
+                }
+
+                kind if kind == close => {
+                    depth -= 1;
+
+                    if depth == 0 {
+                        break;
+                    }
+                }
+
+                _ => {}
+            }
+        }
+    }
+
+    fn lookahead_kind(&mut self, n: usize) -> Option<TokenKind> {
+        // 调用 cursor.lookahead(n)
+        // 将 Option<Token> 转换为 Option<TokenKind>
+        self.cursor.lookahead(n).map(|token| token.kind)
+    }
+
+    fn looks_like_function(&mut self) -> bool {
+        self.at_set(sets::TYPE_FIRST) && self.lookahead_kind(1) == Some(TokenKind::Identifier)
+    }
+
+    fn synchronize_top_level(&mut self) {
+        while !self.is_eof() && !self.looks_like_function() {
+            if self.check(TokenKind::LeftBrace) {
+                self.skip_balanced(TokenKind::LeftBrace, TokenKind::RightBrace);
+                break;
+            }
+
+            self.bump();
+        }
+    }
+
+    fn parse_program(&mut self) {
+        // 1. 循环直到 EOF
+        while !self.is_eof() {
+            // 2. 记录当前 cursor.position()
+            let before = self.cursor.position();
+            // 3. 调用 parse_function()
+            match self.parse_function() {
+                Ok(function) => self.ast.add_top_level_function(function),
+                Err(error) => {
+                    self.report_error(error);
+                    self.synchronize_top_level();
+                }
+            }
+            // 4. 如果成功
+            //    注册顶层函数
+
+            // 5. 如果失败
+            //    报告错误
+            //    执行顶层错误恢复
+
+            // 6. 检查解析进度
+            //    如果没有推进，则强制消费一个 Token
+            let after = self.cursor.position();
+            if after == before {
+                self.bump();
+            }
+        }
+    }
+
+    pub fn parse(mut self) -> ParseResult {
+        self.parse_program();
+
+        ParseResult {
+            ast: self.ast,
+            errors: self.errors,
+        }
+    }
 }
 
 #[cfg(test)]
-mod pratt_tests;
+mod tests;

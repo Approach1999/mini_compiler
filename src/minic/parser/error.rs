@@ -1,5 +1,4 @@
 use crate::{lexer::token::TokenKind, source::Span};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expected {
     Token(TokenKind),

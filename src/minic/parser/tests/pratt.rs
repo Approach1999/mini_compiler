@@ -1,7 +1,7 @@
-use super::lexer_adapter::LexerAdapter;
-use super::op::{InfixOp, PostfixOp, PrefixOp};
-use super::token_set::TokenSet;
-use super::{Expected, ParseError, ParseErrorKind, Parser};
+use super::super::lexer_adapter::LexerAdapter;
+use super::super::op::{InfixOp, PostfixOp, PrefixOp};
+use super::super::token_set::TokenSet;
+use super::super::{Expected, ParseError, ParseErrorKind, Parser};
 use crate::interner::StringInterner;
 use crate::lexer::token::{Token, TokenKind as K};
 use crate::minic::ast::{Ast, ExprId, ExprKind, LiteralKind};
