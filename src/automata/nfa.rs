@@ -1,23 +1,24 @@
 use super::StateId;
 use super::dfa::{Dfa, DfaError};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 #[derive(Debug)]
-pub struct Nfa {
+pub struct Nfa<S = char> {
     // Q：状态集合
     state_count: usize,
     // Σ：字母表
-    alphabet: HashSet<char>,
+    alphabet: HashSet<S>,
     // δ：状态转换函数
-    transitions: HashMap<(StateId, Option<char>), HashSet<StateId>>,
+    transitions: HashMap<(StateId, Option<S>), HashSet<StateId>>,
     // q0：初始状态
     start: StateId,
     // F：接受状态集合
     accepting: HashSet<StateId>,
 }
 
-pub struct DeterminizationResult {
-    pub dfa: Dfa,
+pub struct DeterminizationResult<S = char> {
+    pub dfa: Dfa<S>,
     pub subsets: Vec<HashSet<StateId>>,
 }
 
@@ -28,11 +29,17 @@ pub enum NfaError {
     InvalidTransition,
 }
 
-impl Nfa {
+impl Nfa<char> {
+    pub fn recognize(&self, input: &str) -> bool {
+        self.recognize_symbols(input.chars())
+    }
+}
+
+impl<S: Eq + Hash> Nfa<S> {
     pub fn new(
         state_count: usize,
-        alphabet: HashSet<char>,
-        transitions: HashMap<(StateId, Option<char>), HashSet<StateId>>,
+        alphabet: HashSet<S>,
+        transitions: HashMap<(StateId, Option<S>), HashSet<StateId>>,
         start: StateId,
         accepting: HashSet<StateId>,
     ) -> Result<Self, NfaError> {
@@ -46,8 +53,8 @@ impl Nfa {
             }
         }
 
-        for (&(origin, symbol), targets) in &transitions {
-            if origin >= state_count {
+        for ((origin, symbol), targets) in &transitions {
+            if *origin >= state_count {
                 return Err(NfaError::InvalidTransition);
             }
 
@@ -57,11 +64,9 @@ impl Nfa {
                 }
             }
 
-            // 只有普通字符转换才需要检查字母表，空串跳过
-            if let Some(a) = symbol {
-                if !alphabet.contains(&a) {
-                    return Err(NfaError::InvalidTransition);
-                }
+            // None 表示 ε 转移，不属于输入字母表。
+            if symbol.as_ref().is_some_and(|s| !alphabet.contains(s)) {
+                return Err(NfaError::InvalidTransition);
             }
         }
 
@@ -74,7 +79,7 @@ impl Nfa {
         })
     }
 
-    pub fn transition(&self, state: StateId, symbol: char) -> Option<&HashSet<StateId>> {
+    pub fn transition(&self, state: StateId, symbol: S) -> Option<&HashSet<StateId>> {
         self.transitions.get(&(state, Some(symbol)))
     }
 
@@ -105,11 +110,14 @@ impl Nfa {
         closure
     }
 
-    fn move_states(&self, states: &HashSet<StateId>, symbol: char) -> HashSet<StateId> {
+    fn move_states(&self, states: &HashSet<StateId>, symbol: S) -> HashSet<StateId> {
         let mut res = HashSet::new();
 
+        // 多个状态查询同一符号时复用键，避免为每个状态克隆符号。
+        let mut key = (self.start, Some(symbol));
         for &state in states {
-            if let Some(targets) = self.transition(state, symbol) {
+            key.0 = state;
+            if let Some(targets) = self.transitions.get(&key) {
                 res.extend(targets)
             }
         }
@@ -117,17 +125,18 @@ impl Nfa {
         res
     }
 
-    pub fn runner(&self) -> NfaRunner<'_> {
+    pub fn runner(&self) -> NfaRunner<'_, S> {
         NfaRunner {
             nfa: self,
             current_states: self.epsilon_closure(&HashSet::from([self.start])),
         }
     }
 
-    pub fn recognize(&self, input: &str) -> bool {
+    /// 识别符号序列，输入中出现字母表之外的符号时返回 false。
+    pub fn recognize_symbols(&self, input: impl IntoIterator<Item = S>) -> bool {
         let mut runner = self.runner();
 
-        for symbol in input.chars() {
+        for symbol in input {
             if runner.step(symbol).is_err() {
                 return false;
             }
@@ -136,7 +145,13 @@ impl Nfa {
         runner.is_accepting()
     }
 
-    pub fn determinize(&self) -> Result<DeterminizationResult, DfaError> {
+    pub fn initial_states(&self) -> HashSet<StateId> {
+        self.epsilon_closure(&HashSet::from([self.start]))
+    }
+}
+
+impl<S: Eq + Hash + Clone> Nfa<S> {
+    pub fn determinize(&self) -> Result<DeterminizationResult<S>, DfaError> {
         // NFA状态集合到DFA状态集合的映射
         let mut state_ids: HashMap<Vec<StateId>, StateId> = HashMap::new();
 
@@ -144,7 +159,7 @@ impl Nfa {
         let mut subsets: Vec<HashSet<StateId>> = Vec::new();
 
         // DFA状态转换函数
-        let mut transitions: HashMap<(StateId, char), StateId> = HashMap::new();
+        let mut transitions = HashMap::new();
 
         // 终止状态集合
         let mut accepting: HashSet<StateId> = HashSet::new();
@@ -164,8 +179,8 @@ impl Nfa {
                 accepting.insert(cursor);
             }
 
-            for &symbol in &self.alphabet {
-                let targets = self.move_states(&subsets[cursor], symbol);
+            for symbol in &self.alphabet {
+                let targets = self.move_states(&subsets[cursor], symbol.clone());
 
                 let next = self.epsilon_closure(&targets);
                 let key = Self::canonicalize(&next);
@@ -183,7 +198,7 @@ impl Nfa {
                 };
 
                 // 记录状态转换
-                transitions.insert((cursor, symbol), targets_id);
+                transitions.insert((cursor, symbol.clone()), targets_id);
             }
 
             cursor += 1;
@@ -210,27 +225,23 @@ impl Nfa {
         key
     }
 
-    pub fn to_dfa(&self) -> Result<Dfa, DfaError> {
+    pub fn to_dfa(&self) -> Result<Dfa<S>, DfaError> {
         Ok(self.determinize()?.dfa)
-    }
-
-    pub fn initial_states(&self) -> HashSet<StateId> {
-        self.epsilon_closure(&HashSet::from([self.start]))
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum NfaRunError {
-    InvalidSymbol(char),
+pub enum NfaRunError<S = char> {
+    InvalidSymbol(S),
 }
 
-pub struct NfaRunner<'a> {
-    nfa: &'a Nfa,
+pub struct NfaRunner<'a, S = char> {
+    nfa: &'a Nfa<S>,
     current_states: HashSet<StateId>,
 }
 
-impl<'a> NfaRunner<'a> {
-    pub fn step(&mut self, symbol: char) -> Result<(), NfaRunError> {
+impl<S: Eq + Hash> NfaRunner<'_, S> {
+    pub fn step(&mut self, symbol: S) -> Result<(), NfaRunError<S>> {
         if !self.nfa.alphabet.contains(&symbol) {
             return Err(NfaRunError::InvalidSymbol(symbol));
         }
@@ -238,7 +249,7 @@ impl<'a> NfaRunner<'a> {
             .nfa
             .epsilon_closure(&self.nfa.move_states(self.current_states(), symbol));
 
-        return Ok(());
+        Ok(())
     }
 
     pub fn current_states(&self) -> &HashSet<StateId> {
@@ -657,7 +668,7 @@ mod tests {
 
     #[test]
     fn test_zero_states() {
-        let result = Nfa::new(0, HashSet::new(), HashMap::new(), 0, HashSet::new());
+        let result = Nfa::<char>::new(0, HashSet::new(), HashMap::new(), 0, HashSet::new());
 
         assert!(matches!(result, Err(NfaError::InvalidStartState)));
     }
@@ -754,9 +765,9 @@ mod tests {
         let a = HashSet::from([0, 1, 2]);
         let b = HashSet::from([2, 0, 1]);
 
-        assert_eq!(Nfa::canonicalize(&a), Nfa::canonicalize(&b));
+        assert_eq!(Nfa::<char>::canonicalize(&a), Nfa::<char>::canonicalize(&b));
 
-        assert_eq!(Nfa::canonicalize(&a), vec![0, 1, 2]);
+        assert_eq!(Nfa::<char>::canonicalize(&a), vec![0, 1, 2]);
     }
 
     // ==============================

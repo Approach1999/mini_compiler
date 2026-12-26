@@ -20,12 +20,16 @@ enum Mode {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (mode, path) = match args.as_slice() {
-        [path] if !path.starts_with("--") => (Mode::Tokens, path),
+    let (flags, slr) = match args.as_slice() {
+        [flag, rest @ ..] if flag == "--slr" => (rest, true),
+        rest => (rest, false),
+    };
+    let (mode, path) = match flags {
+        [path] if !slr && !path.starts_with("--") => (Mode::Tokens, path),
         [flag, path] if flag == "--ast" => (Mode::Ast, path),
         [flag, path] if flag == "--quads" => (Mode::Quads, path),
         _ => {
-            eprintln!("Usage: mini_compiler [--ast | --quads] <source-file>");
+            eprintln!("Usage: mini_compiler [[--slr] (--ast | --quads)] <source-file>");
             return ExitCode::FAILURE;
         }
     };
@@ -40,7 +44,7 @@ fn main() -> ExitCode {
 
     match mode {
         Mode::Tokens => emit_tokens(path, &source),
-        Mode::Ast | Mode::Quads => emit_program(path, &source, mode),
+        Mode::Ast | Mode::Quads => emit_program(path, &source, mode, slr),
     }
 }
 
@@ -82,7 +86,7 @@ fn report_errors(path: &str, source: &str, errors: &[FrontendError]) -> ExitCode
     ExitCode::FAILURE
 }
 
-fn emit_program(path: &str, source: &str, mode: Mode) -> ExitCode {
+fn emit_program(path: &str, source: &str, mode: Mode, slr: bool) -> ExitCode {
     let frontend = match Frontend::new() {
         Ok(frontend) => frontend,
         Err(error) => {
@@ -91,7 +95,11 @@ fn emit_program(path: &str, source: &str, mode: Mode) -> ExitCode {
         }
     };
     let mut names = StringInterner::new();
-    let parsed = frontend.parse(source, &mut names);
+    let parsed = if slr {
+        frontend.parse_slr(source, &mut names)
+    } else {
+        frontend.parse(source, &mut names)
+    };
     // 即使解析有错误也能查看部分 AST，但不能继续生成四元式。
     if matches!(mode, Mode::Ast) {
         print!("{}", parsed.ast.format_tree(source, &names));

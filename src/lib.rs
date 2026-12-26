@@ -1,8 +1,10 @@
 pub mod arena;
 pub mod automata;
 pub mod bitset;
+pub mod grammar;
 pub mod interner;
 pub mod lexer;
+pub mod lr;
 pub mod minic;
 pub mod regex;
 pub mod source;

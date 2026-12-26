@@ -106,6 +106,55 @@ mod tests {
     use crate::source::Span;
 
     #[test]
+    fn slr_matches_recursive_parser_nodes_ids_and_spans() {
+        use crate::minic::frontend::Frontend;
+        let front = Frontend::new().unwrap();
+        let valid = [
+            "",
+            "/* 空程序 */",
+            "void f(void p, int q) { ; { int a, b = ((p)), c = 1.25e-3; } return; }",
+            "int f() { a = b = !-+f()(1, (a), g(b)) || x && y == z != w; }",
+            "int f() { (a) < b <= c > d >= e + f - g * h / i % j; return (f)(x = 1); }",
+            "int f() { if(a){} if(b){} else if(c){} else if(d){} else { while(e){} } }",
+            include_str!("../../examples/arithmetic.mc"),
+            include_str!("../../examples/control_flow.mc"),
+            include_str!("../../examples/factorial.mc"),
+        ];
+        let recoverable = [
+            include_str!("../../tests/fixtures/recovery.mc"),
+            "int f(int a { int x=, y=a /* 注释 */ if(x { return f(,a,); } return a +   ",
+            "void f(){ int x=123abc int y; return 猫; }",
+        ];
+        for source in valid.into_iter().chain(recoverable) {
+            let mut names = StringInterner::new();
+            let mut slr_names = StringInterner::new();
+            let old = front.parse(source, &mut names);
+            let slr = front.parse_slr(source, &mut slr_names);
+            assert_eq!(old.errors.is_empty(), valid.contains(&source), "{source}");
+            assert_eq!(old.errors, slr.errors, "{source}");
+            let (a, b) = (old.ast, slr.ast);
+            assert_eq!(a.root, b.root, "{source}");
+            assert!(
+                a.functions.iter().eq(b.functions.iter()),
+                "functions: {source}"
+            );
+            assert!(a.blocks.iter().eq(b.blocks.iter()), "blocks: {source}");
+            assert!(
+                a.statements.iter().eq(b.statements.iter()),
+                "statements: {source}"
+            );
+            assert!(
+                a.expressions.iter().eq(b.expressions.iter()),
+                "expressions: {source}"
+            );
+            assert_eq!(
+                a.format_tree(source, &names),
+                b.format_tree(source, &slr_names)
+            );
+        }
+    }
+
+    #[test]
     fn test_ast_new() {
         let ast = Ast::new();
 

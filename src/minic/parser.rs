@@ -26,6 +26,7 @@ mod function;
 mod lexer_adapter;
 mod op;
 mod sets;
+pub mod slr;
 mod stmt;
 mod token_set;
 mod ty;

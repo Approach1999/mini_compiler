@@ -87,25 +87,41 @@ impl<'a> DiagnosticRenderer<'a> {
                     "unterminated block comment".into()
                 }
             },
-            FrontendError::Syntax(error) => match error.kind {
-                ParseErrorKind::MissingToken { expected } => {
-                    format!("missing {}", token_name(expected))
-                }
-                ParseErrorKind::UnexpectedToken { expected, found } => {
-                    let expected = match expected {
-                        Expected::Expression => "expression",
-                        Expected::Statement => "statement",
-                        Expected::Type => "type",
-                        Expected::Token(kind) => token_name(kind),
-                    };
+            FrontendError::Syntax(error) => {
+                let unexpected = |expected: &str, found: Option<TokenKind>| {
                     let found = match found {
                         None => "end of file".into(),
                         Some(kind) if lexeme.is_empty() => token_name(kind).into(),
                         Some(_) => format!("'{lexeme}'"),
                     };
                     format!("expected {expected}, found {found}")
+                };
+                match error.kind {
+                    ParseErrorKind::MissingToken { expected } => {
+                        format!("missing {}", token_name(expected))
+                    }
+                    ParseErrorKind::UnexpectedToken { expected, found } => {
+                        let expected = match expected {
+                            Expected::Expression => "expression",
+                            Expected::Statement => "statement",
+                            Expected::Type => "type",
+                            Expected::Token(kind) => token_name(kind),
+                        };
+                        unexpected(expected, found)
+                    }
+                    ParseErrorKind::UnexpectedOneOf {
+                        ref expected,
+                        found,
+                    } => {
+                        let names = expected
+                            .iter()
+                            .map(|t| t.map_or("end of file", token_name))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        unexpected(&format!("one of {names}"), found)
+                    }
                 }
-            },
+            }
         }
     }
 }

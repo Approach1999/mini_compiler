@@ -3,7 +3,7 @@ use crate::{
     minic::{
         ast::Ast,
         lexer::{MiniCLexer, MiniCLexerBuildError, MiniCLexerError},
-        parser::{LexerAdapter, ParseError, ParseResult, Parser},
+        parser::{LexerAdapter, ParseError, ParseResult, Parser, slr},
     },
     source::Span,
 };
@@ -31,18 +31,25 @@ impl Frontend {
     }
 
     pub fn parse(&self, source: &str, interner: &mut StringInterner) -> FrontendResult {
-        let runner = self.lexer.runner(source);
-        let mut adapter = LexerAdapter::new(runner);
+        let mut adapter = LexerAdapter::new(self.lexer.runner(source));
+        let parsed = Parser::new(source, &mut adapter, interner).parse();
+        FrontendResult::from_parse(parsed, adapter.into_errors())
+    }
 
-        let parser = Parser::new(source, &mut adapter, interner);
+    /// 用 SLR(1) 解析完整程序。局部修复失败时，在语句或函数边界恢复。
+    pub fn parse_slr(&self, source: &str, interner: &mut StringInterner) -> FrontendResult {
+        let mut adapter = LexerAdapter::new(self.lexer.runner(source));
+        let parsed = slr::parse(source, &mut adapter, interner);
+        FrontendResult::from_parse(parsed, adapter.into_errors())
+    }
+}
 
+impl FrontendResult {
+    fn from_parse(parsed: ParseResult, lexical_errors: Vec<MiniCLexerError>) -> Self {
         let ParseResult {
             ast,
             errors: parse_errors,
-        } = parser.parse();
-
-        let lexical_errors = adapter.into_errors();
-
+        } = parsed;
         let errors = lexical_errors
             .into_iter()
             .map(FrontendError::from)

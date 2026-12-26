@@ -1,16 +1,17 @@
 pub use super::StateId;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 #[derive(Debug)]
-pub struct Dfa {
+pub struct Dfa<S = char> {
     // 状态数，规定从状态标识从0开始
     state_count: usize,
 
     // Σ 输入字母表
-    alphabet: HashSet<char>,
+    alphabet: HashSet<S>,
 
     // transition 状态转换函数
-    transitions: HashMap<(StateId, char), StateId>,
+    transitions: HashMap<(StateId, S), StateId>,
 
     // q0 初始状态
     start: StateId,
@@ -19,13 +20,13 @@ pub struct Dfa {
     accepting: HashSet<StateId>,
 }
 
-struct ReachabilityResult {
-    dfa: Dfa,
+struct ReachabilityResult<S> {
+    dfa: Dfa<S>,
     old_to_new: Vec<Option<StateId>>,
 }
 
-pub struct MinimizationResult {
-    pub dfa: Dfa,
+pub struct MinimizationResult<S = char> {
+    pub dfa: Dfa<S>,
     pub old_to_new: Vec<Option<StateId>>,
 }
 
@@ -39,11 +40,17 @@ pub enum DfaError {
     InvalidPartitionLength { expected: usize, actual: usize },
 }
 
-impl Dfa {
+impl Dfa<char> {
+    pub fn recognize(&self, input: &str) -> bool {
+        self.recognize_symbols(input.chars())
+    }
+}
+
+impl<S: Eq + Hash> Dfa<S> {
     pub fn new(
         state_count: usize,
-        alphabet: HashSet<char>,
-        transitions: HashMap<(StateId, char), StateId>,
+        alphabet: HashSet<S>,
+        transitions: HashMap<(StateId, S), StateId>,
         start: StateId,
         accepting: HashSet<StateId>,
     ) -> Result<Self, DfaError> {
@@ -51,8 +58,8 @@ impl Dfa {
             return Err(DfaError::InvalidStartState);
         }
 
-        for (&(origin, symbol), &target) in &transitions {
-            if origin >= state_count || target >= state_count || !alphabet.contains(&symbol) {
+        for ((origin, symbol), &target) in &transitions {
+            if *origin >= state_count || target >= state_count || !alphabet.contains(symbol) {
                 return Err(DfaError::InvalidTransition);
             }
         }
@@ -80,7 +87,7 @@ impl Dfa {
         })
     }
 
-    pub fn transition(&self, state: StateId, symbol: char) -> Option<StateId> {
+    pub fn transition(&self, state: StateId, symbol: S) -> Option<StateId> {
         self.transitions.get(&(state, symbol)).copied()
     }
 
@@ -90,10 +97,12 @@ impl Dfa {
     pub fn state_count(&self) -> usize {
         self.state_count
     }
-    pub fn recognize(&self, input: &str) -> bool {
+
+    /// 识别符号序列，输入中出现字母表之外的符号时返回 false。
+    pub fn recognize_symbols(&self, input: impl IntoIterator<Item = S>) -> bool {
         let mut runner = self.runner();
 
-        for symbol in input.chars() {
+        for symbol in input {
             if runner.step(symbol).is_err() {
                 return false;
             }
@@ -102,12 +111,15 @@ impl Dfa {
         runner.is_accepting()
     }
 
-    pub fn runner(&self) -> DfaRunner<'_> {
+    pub fn runner(&self) -> DfaRunner<'_, S> {
         DfaRunner {
             dfa: self,
             current_state: self.start,
         }
     }
+}
+
+impl<S: Eq + Hash + Clone> Dfa<S> {
     fn normalize_partition(&self, partition: &[usize]) -> (Vec<usize>, usize) {
         let mut groups: HashMap<(usize, bool), usize> = HashMap::new();
 
@@ -143,8 +155,8 @@ impl Dfa {
             let mut signature = Vec::new();
             signature.push(state_to_group[state]);
 
-            for &symbol in &self.alphabet {
-                let target = self.transition(state, symbol).unwrap();
+            for symbol in &self.alphabet {
+                let target = self.transition(state, symbol.clone()).unwrap();
                 signature.push(state_to_group[target]);
             }
             // 2. 查询或分配新组号
@@ -168,8 +180,8 @@ impl Dfa {
         let mut stack = vec![self.start];
 
         while let Some(state) = stack.pop() {
-            for &symbol in &self.alphabet {
-                let target = self.transition(state, symbol).unwrap();
+            for symbol in &self.alphabet {
+                let target = self.transition(state, symbol.clone()).unwrap();
 
                 if res.insert(target) {
                     stack.push(target);
@@ -181,7 +193,7 @@ impl Dfa {
     }
 
     /// 去除不可达状态
-    fn remove_unreachable(&self) -> Result<ReachabilityResult, DfaError> {
+    fn remove_unreachable(&self) -> Result<ReachabilityResult<S>, DfaError> {
         let reachable = self.reachable_states();
 
         let mut old_to_new: Vec<Option<StateId>> = vec![None; self.state_count];
@@ -200,11 +212,11 @@ impl Dfa {
         let mut accepting = HashSet::new();
 
         // 2. 重建状态转换函数
-        for (&(origin, symbol), &target) in &self.transitions {
-            if let Some(new_origin) = old_to_new[origin] {
+        for ((origin, symbol), &target) in &self.transitions {
+            if let Some(new_origin) = old_to_new[*origin] {
                 let new_target = old_to_new[target].unwrap();
 
-                transitions.insert((new_origin, symbol), new_target);
+                transitions.insert((new_origin, symbol.clone()), new_target);
             }
         }
 
@@ -232,11 +244,14 @@ impl Dfa {
         &self,
         state_to_group: &[usize],
         group_count: usize,
-    ) -> Result<Dfa, DfaError> {
+    ) -> Result<Self, DfaError> {
         let mut transitions = HashMap::new();
 
-        for (&(origin, symbol), &target) in &self.transitions {
-            transitions.insert((state_to_group[origin], symbol), state_to_group[target]);
+        for ((origin, symbol), &target) in &self.transitions {
+            transitions.insert(
+                (state_to_group[*origin], symbol.clone()),
+                state_to_group[target],
+            );
         }
 
         let accepting = self
@@ -258,7 +273,7 @@ impl Dfa {
     pub fn minimize_with_partition(
         &self,
         initial_partition: &[usize],
-    ) -> Result<MinimizationResult, DfaError> {
+    ) -> Result<MinimizationResult<S>, DfaError> {
         // 1. 检查初始划分长度
         if initial_partition.len() != self.state_count {
             return Err(DfaError::InvalidPartitionLength {
@@ -312,15 +327,17 @@ impl Dfa {
     }
 
     /// 最小化DFA (带旧到新的映射)
-    pub fn minimize_with_mapping(&self) -> Result<MinimizationResult, DfaError> {
+    pub fn minimize_with_mapping(&self) -> Result<MinimizationResult<S>, DfaError> {
         self.minimize_with_partition(&vec![0; self.state_count])
     }
 
     /// 最小化DFA
-    pub fn minimize(&self) -> Result<Dfa, DfaError> {
+    pub fn minimize(&self) -> Result<Self, DfaError> {
         Ok(self.minimize_with_mapping()?.dfa)
     }
+}
 
+impl<S> Dfa<S> {
     pub fn live_states(&self) -> HashSet<StateId> {
         // 1. 构造反向邻接表
         let mut predecessors: Vec<Vec<StateId>> = vec![Vec::new(); self.state_count];
@@ -355,23 +372,23 @@ impl Dfa {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum DfaRunError {
-    InvalidSymbol(char),
+pub enum DfaRunError<S = char> {
+    InvalidSymbol(S),
 }
 
-pub struct DfaRunner<'a> {
-    dfa: &'a Dfa,
+pub struct DfaRunner<'a, S = char> {
+    dfa: &'a Dfa<S>,
     current_state: StateId,
 }
 
-impl<'a> DfaRunner<'a> {
+impl<S: Eq + Hash> DfaRunner<'_, S> {
     /// 如果状态转换失败，step() 返回错误，但不修改 Runner 的任何状态。
     /// 是否终止整个识别过程，由调用者决定。
-    pub fn step(&mut self, symbol: char) -> Result<StateId, DfaRunError> {
-        let next_state = self
-            .dfa
-            .transition(self.current_state, symbol)
-            .ok_or(DfaRunError::InvalidSymbol(symbol))?;
+    pub fn step(&mut self, symbol: S) -> Result<StateId, DfaRunError<S>> {
+        let key = (self.current_state, symbol);
+        let Some(&next_state) = self.dfa.transitions.get(&key) else {
+            return Err(DfaRunError::InvalidSymbol(key.1));
+        };
 
         self.current_state = next_state;
 
@@ -797,7 +814,8 @@ mod tests {
 
     #[test]
     fn test_reachable_states_empty_alphabet() {
-        let dfa = Dfa::new(3, HashSet::new(), HashMap::new(), 2, HashSet::from([2])).unwrap();
+        let dfa =
+            Dfa::<char>::new(3, HashSet::new(), HashMap::new(), 2, HashSet::from([2])).unwrap();
 
         assert_eq!(dfa.reachable_states(), HashSet::from([2]));
     }
@@ -1134,7 +1152,8 @@ mod tests {
 
     #[test]
     fn test_live_states_empty_alphabet() {
-        let dfa = Dfa::new(3, HashSet::new(), HashMap::new(), 0, HashSet::from([1])).unwrap();
+        let dfa =
+            Dfa::<char>::new(3, HashSet::new(), HashMap::new(), 0, HashSet::from([1])).unwrap();
 
         assert_eq!(dfa.live_states(), HashSet::from([1]));
 
